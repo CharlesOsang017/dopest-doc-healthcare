@@ -4,6 +4,7 @@ import {
   cancelLaboratoryOrder,
   createLaboratoryOrder,
   createLaboratoryResult,
+  createLaboratoryResultAmendment,
   getLaboratoryOrderStatistics,
   getMyLaboratoryOrders,
   getMyLaboratoryResults,
@@ -25,4 +26,9 @@ router.patch("/:orderId/status", protect, updateLaboratoryOrderStatus);
 router.patch("/:orderId/progress", protect, updateLaboratoryOrderProgress);
 router.patch("/:orderId/cancel", protect, cancelLaboratoryOrder);
 router.post("/:orderId/results", protect, createLaboratoryResult);
+router.post(
+  "/results/:resultId/amendments",
+  protect,
+  createLaboratoryResultAmendment,
+);
 export default router;

@@ -5,6 +5,7 @@ import LaboratoryProfile from "../models/laboratoryPofile.model.js";
 import LaboratoryTest from "../models/laboratoryTest.model.js";
 import { createLaboratoryOrderSchema } from "../schemas.js";
 import LaboratoryResult from "../models/laboratoryResult.model.js";
+import LaboratoryResultAmendment from "../models/laboratoryResultAmendment.model.js";
 
 export const createLaboratoryOrder = async (req, res) => {
   try {
@@ -893,6 +894,139 @@ export const getMyLaboratoryResults = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve laboratory results.",
+    });
+  }
+};
+
+export const createLaboratoryResultAmendment = async (req, res) => {
+  try {
+    if (req.user.role !== "laboratory") {
+      return res.status(403).json({
+        success: false,
+        message: "Only laboratories can amend laboratory results.",
+      });
+    }
+
+    const { resultId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(resultId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid laboratory result ID.",
+      });
+    }
+
+    const interpretationSchema = z.enum([
+      "normal",
+      "abnormal",
+      "critical",
+      "inconclusive",
+    ]);
+
+    const validationSchema = z.object({
+      amendments: z
+        .array(
+          z.object({
+            testName: z.string().trim().min(1).max(200),
+            correctedValue: z.string().trim().min(1).max(500),
+            correctedInterpretation: interpretationSchema,
+            reason: z.string().trim().min(3).max(1000),
+          }),
+        )
+        .min(1)
+        .max(30),
+      overallReason: z.string().trim().min(3).max(2000),
+    });
+
+    const validation = validationSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid laboratory result amendment information.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const laboratory = await LaboratoryProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!laboratory) {
+      return res.status(404).json({
+        success: false,
+        message: "Verified laboratory profile not found.",
+      });
+    }
+
+    const result = await LaboratoryResult.findOne({
+      _id: resultId,
+      laboratory: laboratory._id,
+    });
+
+    if (!result) {
+      return res.status(404).json({
+        success: false,
+        message: "Laboratory result not found.",
+      });
+    }
+
+    const submittedNames = validation.data.amendments.map((item) =>
+      item.testName.toLowerCase(),
+    );
+
+    if (new Set(submittedNames).size !== submittedNames.length) {
+      return res.status(400).json({
+        success: false,
+        message: "Duplicate test amendments are not allowed.",
+      });
+    }
+
+    const amendmentEntries = [];
+
+    for (const amendment of validation.data.amendments) {
+      const existingResult = result.results.find(
+        (item) =>
+          item.testName.toLowerCase() === amendment.testName.toLowerCase(),
+      );
+
+      if (!existingResult) {
+        return res.status(400).json({
+          success: false,
+          message: `Test "${amendment.testName}" was not found in the original results.`,
+        });
+      }
+
+      amendmentEntries.push({
+        testName: existingResult.testName,
+        previousValue: existingResult.resultValue,
+        correctedValue: amendment.correctedValue,
+        previousInterpretation: existingResult.interpretation,
+        correctedInterpretation: amendment.correctedInterpretation,
+        reason: amendment.reason,
+      });
+    }
+
+    const amendmentRecord = await LaboratoryResultAmendment.create({
+      laboratoryResult: result._id,
+      laboratory: laboratory._id,
+      amendedBy: req.user._id,
+      amendments: amendmentEntries,
+      overallReason: validation.data.overallReason,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Laboratory result amendment recorded successfully.",
+      amendment: amendmentRecord,
+    });
+  } catch (error) {
+    console.error("Create laboratory result amendment error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to record laboratory result amendment.",
     });
   }
 };
