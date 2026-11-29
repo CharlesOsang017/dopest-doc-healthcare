@@ -108,6 +108,12 @@ const laboratoryOrderSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    cancellationReason: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+      default: "",
+    },
   },
   {
     timestamps: true,

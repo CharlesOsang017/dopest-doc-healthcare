@@ -453,3 +453,181 @@ export const getMyPatientLaboratoryOrders = async (req, res) => {
     });
   }
 };
+
+export const cancelLaboratoryOrder = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can cancel laboratory orders.",
+      });
+    }
+
+    const { orderId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid laboratory order ID.",
+      });
+    }
+
+    const validationSchema = z.object({
+      cancellationReason: z.string().trim().min(3).max(500),
+    });
+
+    const validation = validationSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid cancellation reason is required.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const order = await LaboratoryOrder.findOneAndUpdate(
+      {
+        _id: orderId,
+        patient: req.user._id,
+        status: { $in: ["pending", "accepted"] },
+      },
+      {
+        $set: {
+          status: "cancelled",
+          cancelledAt: new Date(),
+          cancellationReason: validation.data.cancellationReason,
+        },
+      },
+      {
+        new: true,
+        runValidators: true,
+      },
+    ).populate("laboratory", "laboratoryName phone email");
+
+    if (!order) {
+      const existingOrder = await LaboratoryOrder.exists({
+        _id: orderId,
+        patient: req.user._id,
+      });
+
+      if (!existingOrder) {
+        return res.status(404).json({
+          success: false,
+          message: "Laboratory order not found.",
+        });
+      }
+
+      return res.status(409).json({
+        success: false,
+        message: "This laboratory order can no longer be cancelled.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Laboratory order cancelled successfully.",
+      order,
+    });
+  } catch (error) {
+    console.error("Cancel laboratory order error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to cancel laboratory order.",
+    });
+  }
+};
+
+export const getLaboratoryOrderStatistics = async (req, res) => {
+  try {
+    if (req.user.role !== "laboratory") {
+      return res.status(403).json({
+        success: false,
+        message: "Only laboratories can view order statistics.",
+      });
+    }
+
+    const laboratory = await LaboratoryProfile.findOne({
+      user: req.user._id,
+    });
+
+    if (!laboratory) {
+      return res.status(404).json({
+        success: false,
+        message: "Laboratory profile not found.",
+      });
+    }
+
+    const statistics = await LaboratoryOrder.aggregate([
+      {
+        $match: {
+          laboratory: laboratory._id,
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          pending: {
+            $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+          },
+          accepted: {
+            $sum: { $cond: [{ $eq: ["$status", "accepted"] }, 1, 0] },
+          },
+          sampleCollected: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "sample-collected"] }, 1, 0],
+            },
+          },
+          processing: {
+            $sum: { $cond: [{ $eq: ["$status", "processing"] }, 1, 0] },
+          },
+          completed: {
+            $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] },
+          },
+          rejected: {
+            $sum: { $cond: [{ $eq: ["$status", "rejected"] }, 1, 0] },
+          },
+          cancelled: {
+            $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] },
+          },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          total: 1,
+          pending: 1,
+          accepted: 1,
+          sampleCollected: 1,
+          processing: 1,
+          completed: 1,
+          rejected: 1,
+          cancelled: 1,
+        },
+      },
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      statistics: statistics[0] || {
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        sampleCollected: 0,
+        processing: 0,
+        completed: 0,
+        rejected: 0,
+        cancelled: 0,
+      },
+    });
+  } catch (error) {
+    console.error("Get laboratory order statistics error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve laboratory order statistics.",
+    });
+  }
+};
