@@ -6,6 +6,7 @@ import {
   createLaboratoryResult,
   createLaboratoryResultAmendment,
   getLaboratoryOrderStatistics,
+  getLaboratoryResultAmendments,
   getMyLaboratoryOrders,
   getMyLaboratoryResults,
   getMyPatientLaboratoryOrders,
@@ -30,5 +31,10 @@ router.post(
   "/results/:resultId/amendments",
   protect,
   createLaboratoryResultAmendment,
+);
+router.get(
+  "/results/:resultId/amendments",
+  protect,
+  getLaboratoryResultAmendments,
 );
 export default router;

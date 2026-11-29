@@ -1030,3 +1030,96 @@ export const createLaboratoryResultAmendment = async (req, res) => {
     });
   }
 };
+
+export const getLaboratoryResultAmendments = async (req, res) => {
+  try {
+    const { resultId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(resultId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid laboratory result ID.",
+      });
+    }
+
+    const result = await LaboratoryResult.findById(resultId).lean();
+
+    if (!result) {
+      return res.status(404).json({
+        success: false,
+        message: "Laboratory result not found.",
+      });
+    }
+
+    if (req.user.role === "patient") {
+      if (result.patient.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not authorized to view these amendments.",
+        });
+      }
+    } else if (req.user.role === "laboratory") {
+      const laboratoryProfile = await LaboratoryProfile.findOne({
+        user: req.user._id,
+      }).select("_id");
+
+      if (
+        !laboratoryProfile ||
+        result.laboratory.toString() !== laboratoryProfile._id.toString()
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not authorized to view these amendments.",
+        });
+      }
+    } else {
+      return res.status(403).json({
+        success: false,
+        message: "Only the patient or issuing laboratory can view amendments.",
+      });
+    }
+
+    const amendments = await LaboratoryResultAmendment.find({
+      laboratoryResult: resultId,
+    })
+      .populate("amendedBy", "name")
+      .sort({ createdAt: 1 })
+      .lean();
+    const effectiveResults = result.results.map((originalItem) => {
+      let currentItem = { ...originalItem };
+
+      for (const amendment of amendments) {
+        const correction = amendment.amendments.find(
+          (item) =>
+            item.testName.toLowerCase() === originalItem.testName.toLowerCase(),
+        );
+
+        if (correction) {
+          currentItem.resultValue = correction.correctedValue;
+          currentItem.interpretation = correction.correctedInterpretation;
+        }
+      }
+
+      return currentItem;
+    });
+    return res.status(200).json({
+      success: true,
+      originalResult: {
+        _id: result._id,
+        results: result.results,
+        overallNotes: result.overallNotes,
+        releasedAt: result.releasedAt,
+      },
+      effectiveResults,
+      totalAmendments: amendments.length,
+      amendments,
+    });
+  } catch (error) {
+    console.error("Get laboratory result amendments error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve laboratory result amendments.",
+    });
+  }
+};
