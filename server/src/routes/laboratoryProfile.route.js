@@ -4,6 +4,7 @@ import {
   createLaboratoryProfile,
   getMyLaboratoryProfile,
   getPendingLaboratories,
+  getPublicLaboratories,
   updateLaboratoryProfile,
   updateLaboratoryVerification,
 } from "../controllers/laboratoryProfile.controller.js";
@@ -14,7 +15,7 @@ router.post("/", protect, createLaboratoryProfile);
 router.get("/me", protect, getMyLaboratoryProfile);
 router.patch("/me", protect, updateLaboratoryProfile);
 router.get("/admin/pending", protect, getPendingLaboratories);
-
+router.get("/public", getPublicLaboratories);
 router.patch(
   "/admin/:laboratoryId/verification",
   protect,

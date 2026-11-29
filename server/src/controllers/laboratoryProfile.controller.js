@@ -316,3 +316,61 @@ export const updateLaboratoryVerification = async (req, res) => {
     });
   }
 };
+
+export const getPublicLaboratories = async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      50,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 10),
+    );
+
+    const filter = {
+      isVerified: true,
+      isAcceptingOrders: true,
+    };
+
+    if (req.query.service) {
+      filter.services = {
+        $regex: req.query.service.trim(),
+        $options: "i",
+      };
+    }
+
+    if (req.query.city) {
+      filter["address.city"] = {
+        $regex: req.query.city.trim(),
+        $options: "i",
+      };
+    }
+
+    const [laboratories, total] = await Promise.all([
+      LaboratoryProfile.find(filter)
+        .select(
+          "laboratoryName contactPerson phone email address services operatingHours profilePhoto",
+        )
+        .sort({ laboratoryName: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+
+      LaboratoryProfile.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      pageSize: limit,
+      laboratories,
+    });
+  } catch (error) {
+    console.error("Get public laboratories error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve laboratories.",
+    });
+  }
+};
