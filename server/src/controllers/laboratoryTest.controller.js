@@ -309,3 +309,84 @@ export const updateLaboratoryTestAvailability = async (req, res) => {
     });
   }
 };
+
+export const getPublicLaboratoryTests = async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      50,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 10),
+    );
+
+    const filter = {
+      isAvailable: true,
+    };
+
+    if (req.query.search) {
+      const search = req.query.search.trim();
+
+      filter.testName = {
+        $regex: search,
+        $options: "i",
+      };
+    }
+
+    if (req.query.category) {
+      filter.category = {
+        $regex: req.query.category.trim(),
+        $options: "i",
+      };
+    }
+
+    if (req.query.laboratoryId) {
+      if (!mongoose.Types.ObjectId.isValid(req.query.laboratoryId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid laboratory ID.",
+        });
+      }
+
+      filter.laboratory = req.query.laboratoryId;
+    }
+
+    const verifiedLaboratories = await LaboratoryProfile.find({
+      isVerified: true,
+      isAcceptingOrders: true,
+    }).distinct("_id");
+
+    filter.laboratory = filter.laboratory
+      ? {
+          $in: verifiedLaboratories.filter(
+            (id) => id.toString() === filter.laboratory.toString(),
+          ),
+        }
+      : { $in: verifiedLaboratories };
+
+    const [tests, total] = await Promise.all([
+      LaboratoryTest.find(filter)
+        .populate("laboratory", "laboratoryName address phone operatingHours")
+        .sort({ testName: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+
+      LaboratoryTest.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      pageSize: limit,
+      tests,
+    });
+  } catch (error) {
+    console.error("Get public laboratory tests error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve laboratory tests.",
+    });
+  }
+};
