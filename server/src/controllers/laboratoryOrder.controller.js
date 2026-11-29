@@ -4,6 +4,7 @@ import LaboratoryOrder from "../models/laboratoryOder.model.js";
 import LaboratoryProfile from "../models/laboratoryPofile.model.js";
 import LaboratoryTest from "../models/laboratoryTest.model.js";
 import { createLaboratoryOrderSchema } from "../schemas.js";
+import LaboratoryResult from "../models/laboratoryResult.model.js";
 
 export const createLaboratoryOrder = async (req, res) => {
   try {
@@ -628,6 +629,270 @@ export const getLaboratoryOrderStatistics = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve laboratory order statistics.",
+    });
+  }
+};
+
+export const createLaboratoryResult = async (req, res) => {
+  try {
+    if (req.user.role !== "laboratory") {
+      return res.status(403).json({
+        success: false,
+        message: "Only laboratories can submit test results.",
+      });
+    }
+
+    const { orderId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid laboratory order ID.",
+      });
+    }
+
+    const resultItemSchema = z.object({
+      testName: z.string().trim().min(1).max(200),
+      resultValue: z.string().trim().min(1).max(500),
+      unit: z.string().trim().max(100).optional(),
+      referenceRange: z.string().trim().max(200).optional(),
+      interpretation: z.enum([
+        "normal",
+        "abnormal",
+        "critical",
+        "inconclusive",
+      ]),
+      comments: z.string().trim().max(1000).optional(),
+    });
+
+    const validationSchema = z.object({
+      results: z.array(resultItemSchema).min(1).max(30),
+      overallNotes: z.string().trim().max(2000).optional(),
+    });
+
+    const validation = validationSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid laboratory result information.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const laboratory = await LaboratoryProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!laboratory) {
+      return res.status(404).json({
+        success: false,
+        message: "Verified laboratory profile not found.",
+      });
+    }
+
+    const order = await LaboratoryOrder.findOne({
+      _id: orderId,
+      laboratory: laboratory._id,
+    });
+
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: "Laboratory order not found.",
+      });
+    }
+
+    if (order.status !== "completed") {
+      return res.status(409).json({
+        success: false,
+        message: "Results can only be submitted for completed orders.",
+      });
+    }
+
+    const orderedTestNames = order.tests.map((test) =>
+      test.testName.trim().toLowerCase(),
+    );
+
+    const submittedTestNames = validation.data.results.map((result) =>
+      result.testName.trim().toLowerCase(),
+    );
+
+    if (
+      new Set(submittedTestNames).size !== submittedTestNames.length ||
+      submittedTestNames.length !== orderedTestNames.length ||
+      submittedTestNames.some(
+        (testName) => !orderedTestNames.includes(testName),
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Submitted results must contain each ordered test exactly once.",
+      });
+    }
+
+    const existingResult = await LaboratoryResult.exists({
+      order: order._id,
+    });
+
+    if (existingResult) {
+      return res.status(409).json({
+        success: false,
+        message: "Results have already been submitted for this order.",
+      });
+    }
+
+    const result = await LaboratoryResult.create({
+      order: order._id,
+      patient: order.patient,
+      laboratory: laboratory._id,
+      results: validation.data.results,
+      overallNotes: validation.data.overallNotes || "",
+      releasedBy: req.user._id,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Laboratory results submitted successfully.",
+      result,
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "Results have already been submitted for this order.",
+      });
+    }
+
+    console.error("Create laboratory result error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to submit laboratory results.",
+    });
+  }
+};
+
+export const getMyPatientLaboratoryResults = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can view their laboratory results.",
+      });
+    }
+
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
+    const skip = (page - 1) * limit;
+
+    const [results, total] = await Promise.all([
+      LaboratoryResult.find({
+        patient: req.user._id,
+      })
+        .populate("laboratory", "laboratoryName phone email address")
+        .populate("order", "tests totalAmount orderedAt status")
+        .populate("releasedBy", "name")
+        .sort({ releasedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+
+      LaboratoryResult.countDocuments({
+        patient: req.user._id,
+      }),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      pageSize: limit,
+      hasNextPage: page * limit < total,
+      hasPreviousPage: page > 1,
+      results,
+    });
+  } catch (error) {
+    console.error("Get patient laboratory results error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve laboratory results.",
+    });
+  }
+};
+
+export const getMyLaboratoryResults = async (req, res) => {
+  try {
+    if (req.user.role !== "laboratory") {
+      return res.status(403).json({
+        success: false,
+        message: "Only laboratories can view their submitted results.",
+      });
+    }
+
+    const laboratory = await LaboratoryProfile.findOne({
+      user: req.user._id,
+    });
+
+    if (!laboratory) {
+      return res.status(404).json({
+        success: false,
+        message: "Laboratory profile not found.",
+      });
+    }
+
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
+    const skip = (page - 1) * limit;
+
+    const filter = {
+      laboratory: laboratory._id,
+    };
+
+    if (req.query.orderId) {
+      if (!mongoose.Types.ObjectId.isValid(req.query.orderId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid laboratory order ID.",
+        });
+      }
+
+      filter.order = req.query.orderId;
+    }
+
+    const [results, total] = await Promise.all([
+      LaboratoryResult.find(filter)
+        .populate("patient", "name email phone")
+        .populate("order", "tests totalAmount orderedAt status")
+        .populate("releasedBy", "name")
+        .sort({ releasedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+
+      LaboratoryResult.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      pageSize: limit,
+      hasNextPage: page * limit < total,
+      hasPreviousPage: page > 1,
+      results,
+    });
+  } catch (error) {
+    console.error("Get laboratory results error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve laboratory results.",
     });
   }
 };
