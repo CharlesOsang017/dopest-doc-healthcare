@@ -294,3 +294,34 @@ export const createProfileSchema = z.object({
   services: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
   operatingHours: z.string().trim().max(200).optional(),
 });
+
+export const createLaboratoryOrderSchema = z.object({
+  laboratoryId: z
+    .string()
+    .refine(
+      (value) => mongoose.Types.ObjectId.isValid(value),
+      "Invalid laboratory ID.",
+    ),
+
+  tests: z
+    .array(
+      z.object({
+        testName: z.string().trim().min(2).max(200),
+        description: z.string().trim().max(1000).optional(),
+      }),
+    )
+    .min(1)
+    .max(30),
+
+  clinicalNotes: z.string().trim().max(2000).optional(),
+});
+
+export const createTestSchema = z.object({
+  testName: z.string().trim().min(2).max(200),
+  description: z.string().trim().max(1000).optional(),
+  category: z.string().trim().max(100).optional(),
+  price: z.number().finite().min(0),
+  preparationInstructions: z.string().trim().max(1000).optional(),
+  sampleType: z.string().trim().max(100).optional(),
+  estimatedTurnaround: z.string().trim().max(100).optional(),
+});
