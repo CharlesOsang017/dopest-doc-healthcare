@@ -3,7 +3,9 @@ import { protect } from "../middleware/auth.middleware.js";
 import {
   createLaboratoryProfile,
   getMyLaboratoryProfile,
+  getPendingLaboratories,
   updateLaboratoryProfile,
+  updateLaboratoryVerification,
 } from "../controllers/laboratoryProfile.controller.js";
 
 const router = express.Router();
@@ -11,5 +13,11 @@ const router = express.Router();
 router.post("/", protect, createLaboratoryProfile);
 router.get("/me", protect, getMyLaboratoryProfile);
 router.patch("/me", protect, updateLaboratoryProfile);
+router.get("/admin/pending", protect, getPendingLaboratories);
 
+router.patch(
+  "/admin/:laboratoryId/verification",
+  protect,
+  updateLaboratoryVerification,
+);
 export default router;

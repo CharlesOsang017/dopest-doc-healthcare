@@ -87,6 +87,24 @@ const laboratoryProfileSchema = new mongoose.Schema(
       default: false,
     },
 
+    verifiedAt: {
+      type: Date,
+      default: null,
+    },
+
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    verificationNotes: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+      default: "",
+    },
+
     isAcceptingOrders: {
       type: Boolean,
       default: true,
