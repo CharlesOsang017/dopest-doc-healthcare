@@ -1,5 +1,7 @@
-import mongoose from "mongoose";
-import { createLaboratoryOrderSchema } from "../schemas";
+import LaboratoryOrder from "../models/laboratoryOder.model.js";
+import LaboratoryProfile from "../models/laboratoryPofile.model.js";
+import LaboratoryTest from "../models/laboratoryTest.model.js";
+import { createLaboratoryOrderSchema } from "../schemas.js";
 
 export const createLaboratoryOrder = async (req, res) => {
   try {
@@ -20,7 +22,7 @@ export const createLaboratoryOrder = async (req, res) => {
       });
     }
 
-    const { laboratoryId, tests, clinicalNotes } = validation.data;
+    const { laboratoryId, testIds, clinicalNotes } = validation.data;
 
     const laboratory = await LaboratoryProfile.findOne({
       _id: laboratoryId,
@@ -35,12 +37,43 @@ export const createLaboratoryOrder = async (req, res) => {
       });
     }
 
-    // Prices will be obtained from the laboratory's approved test catalogue.
-    // Catalogue integration will be implemented in the next steps.
-    return res.status(501).json({
-      success: false,
-      message:
-        "Laboratory test pricing is not yet configured. Order creation will be enabled after the test catalogue is implemented.",
+    const selectedTests = await LaboratoryTest.find({
+      _id: { $in: testIds },
+      laboratory: laboratory._id,
+      isAvailable: true,
+    }).lean();
+
+    if (selectedTests.length !== testIds.length) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "One or more selected tests are unavailable or do not belong to this laboratory.",
+      });
+    }
+
+    const orderTests = selectedTests.map((test) => ({
+      testName: test.testName,
+      description: test.description,
+      price: test.price,
+    }));
+
+    const totalAmount = orderTests.reduce(
+      (total, test) => total + test.price,
+      0,
+    );
+
+    const order = await LaboratoryOrder.create({
+      patient: req.user._id,
+      laboratory: laboratory._id,
+      tests: orderTests,
+      totalAmount,
+      clinicalNotes: clinicalNotes || "",
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Laboratory order created successfully.",
+      order,
     });
   } catch (error) {
     console.error("Create laboratory order error:", error);

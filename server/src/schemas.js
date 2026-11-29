@@ -295,27 +295,6 @@ export const createProfileSchema = z.object({
   operatingHours: z.string().trim().max(200).optional(),
 });
 
-export const createLaboratoryOrderSchema = z.object({
-  laboratoryId: z
-    .string()
-    .refine(
-      (value) => mongoose.Types.ObjectId.isValid(value),
-      "Invalid laboratory ID.",
-    ),
-
-  tests: z
-    .array(
-      z.object({
-        testName: z.string().trim().min(2).max(200),
-        description: z.string().trim().max(1000).optional(),
-      }),
-    )
-    .min(1)
-    .max(30),
-
-  clinicalNotes: z.string().trim().max(2000).optional(),
-});
-
 export const createTestSchema = z.object({
   testName: z.string().trim().min(2).max(200),
   description: z.string().trim().max(1000).optional(),
@@ -325,3 +304,31 @@ export const createTestSchema = z.object({
   sampleType: z.string().trim().max(100).optional(),
   estimatedTurnaround: z.string().trim().max(100).optional(),
 });
+
+export const createLaboratoryOrderSchema = z
+  .object({
+    laboratoryId: z
+      .string()
+      .refine(
+        (value) => mongoose.Types.ObjectId.isValid(value),
+        "Invalid laboratory ID.",
+      ),
+
+    testIds: z
+      .array(
+        z
+          .string()
+          .refine(
+            (value) => mongoose.Types.ObjectId.isValid(value),
+            "Invalid laboratory test ID.",
+          ),
+      )
+      .min(1)
+      .max(30),
+
+    clinicalNotes: z.string().trim().max(2000).optional(),
+  })
+  .refine((data) => new Set(data.testIds).size === data.testIds.length, {
+    message: "Duplicate laboratory tests are not allowed.",
+    path: ["testIds"],
+  });
