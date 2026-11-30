@@ -330,3 +330,110 @@ export const updatePharmacyMedicineAvailability = async (req, res) => {
     });
   }
 };
+
+export const getPublicPharmacyMedicines = async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+
+    const limit = Math.min(
+      50,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 10),
+    );
+
+    const pharmacyFilter = {
+      isVerified: true,
+      isAcceptingOrders: true,
+    };
+
+    if (req.query.city) {
+      const city = req.query.city.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+      pharmacyFilter["address.city"] = {
+        $regex: city,
+        $options: "i",
+      };
+    }
+
+    const verifiedPharmacies =
+      await ChemistProfile.find(pharmacyFilter).distinct("_id");
+
+    const filter = {
+      pharmacy: { $in: verifiedPharmacies },
+      isAvailable: true,
+      stockQuantity: { $gt: 0 },
+      $or: [{ expiryDate: null }, { expiryDate: { $gt: new Date() } }],
+    };
+
+    if (req.query.search) {
+      const search = req.query.search
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+      filter.$and = [
+        {
+          $or: [
+            { medicineName: { $regex: search, $options: "i" } },
+            { genericName: { $regex: search, $options: "i" } },
+            { brandName: { $regex: search, $options: "i" } },
+          ],
+        },
+      ];
+    }
+
+    if (req.query.category) {
+      const category = req.query.category
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+      filter.category = {
+        $regex: category,
+        $options: "i",
+      };
+    }
+
+    if (req.query.pharmacyId) {
+      if (!mongoose.Types.ObjectId.isValid(req.query.pharmacyId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid pharmacy ID.",
+        });
+      }
+
+      filter.pharmacy = {
+        $in: verifiedPharmacies.filter(
+          (id) => id.toString() === req.query.pharmacyId,
+        ),
+      };
+    }
+
+    const [medicines, total] = await Promise.all([
+      PharmacyMedicine.find(filter)
+        .populate(
+          "pharmacy",
+          "pharmacyName phone email address services operatingHours profilePhoto",
+        )
+        .sort({ medicineName: 1, price: 1, _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+
+      PharmacyMedicine.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      pageSize: limit,
+      medicines,
+    });
+  } catch (error) {
+    console.error("Get public pharmacy medicines error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve pharmacy medicines.",
+    });
+  }
+};
