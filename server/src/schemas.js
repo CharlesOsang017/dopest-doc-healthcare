@@ -343,3 +343,8 @@ export const createChemistProfileSchema = z.object({
   services: z.array(z.string().trim().min(1).max(100)).max(30).optional(),
   operatingHours: z.string().trim().max(500).optional(),
 });
+
+export const validationSchema = z.object({
+  isVerified: z.boolean(),
+  verificationNotes: z.string().trim().max(1000).optional(),
+});

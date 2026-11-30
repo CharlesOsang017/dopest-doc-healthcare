@@ -3,7 +3,9 @@ import { protect } from "../middleware/auth.middleware.js";
 import {
   createChemistProfile,
   getMyChemistProfile,
+  getPendingChemists,
   updateChemistProfile,
+  updateChemistVerification,
 } from "../controllers/chemistProfile.controller.js";
 
 const router = express.Router();
@@ -11,5 +13,11 @@ const router = express.Router();
 router.post("/", protect, createChemistProfile);
 router.patch("/me", protect, updateChemistProfile);
 router.get("/me", protect, getMyChemistProfile);
+router.get("/admin/pending", protect, getPendingChemists);
 
+router.patch(
+  "/admin/:chemistId/verification",
+  protect,
+  updateChemistVerification,
+);
 export default router;
