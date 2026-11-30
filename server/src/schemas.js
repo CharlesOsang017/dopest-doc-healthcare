@@ -332,3 +332,14 @@ export const createLaboratoryOrderSchema = z
     message: "Duplicate laboratory tests are not allowed.",
     path: ["testIds"],
   });
+
+export const createChemistProfileSchema = z.object({
+  pharmacyName: z.string().trim().min(2).max(200),
+  licenseNumber: z.string().trim().min(2).max(100),
+  contactPerson: z.string().trim().min(2).max(150),
+  phone: z.string().trim().min(5).max(30),
+  email: z.string().trim().email().max(150).optional().or(z.literal("")),
+  address: addressSchema.optional(),
+  services: z.array(z.string().trim().min(1).max(100)).max(30).optional(),
+  operatingHours: z.string().trim().max(500).optional(),
+});
