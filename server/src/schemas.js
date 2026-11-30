@@ -378,3 +378,45 @@ export const inventoryAdjustmentSchema = z.object({
   reason: z.string().trim().min(3).max(1000),
   reference: z.string().trim().max(200).optional(),
 });
+
+export const createPharmacyOrderSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        medicineId: z.string().regex(/^[a-f\d]{24}$/i),
+        quantity: z.number().int().positive(),
+        prescriptionId: z
+          .string()
+          .regex(/^[a-f\d]{24}$/i)
+          .optional(),
+      }),
+    )
+    .min(1)
+    .max(30),
+
+  fulfillmentMethod: z.enum(["delivery", "pickup"]),
+
+  deliveryAddress: z
+    .object({
+      recipientName: z.string().trim().max(150).optional(),
+      phone: z.string().trim().max(30).optional(),
+      street: z.string().trim().max(200).optional(),
+      city: z.string().trim().max(100).optional(),
+      county: z.string().trim().max(100).optional(),
+      country: z.string().trim().max(100).optional(),
+      deliveryInstructions: z.string().trim().max(1000).optional(),
+    })
+    .optional(),
+
+  paymentMethod: z
+    .enum([
+      "mpesa",
+      "card",
+      "bank-transfer",
+      "cash-on-delivery",
+      "cash-on-pickup",
+    ])
+    .optional(),
+
+  notes: z.string().trim().max(2000).optional(),
+});

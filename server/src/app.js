@@ -14,6 +14,7 @@ import laboratoryOrderRoutes from "./routes/laboratoryOrder.route.js";
 import chemistProfileRoutes from "./routes/chemistProfile.route.js";
 import pharmacyMedicineRoutes from "./routes/pharmacyMedicine.route.js";
 import pharmacyInventoryRoutes from "./routes/pharmacyInventory.route.js";
+import pharmacyOrderRoutes from "./routes/pharmacyOrder.route.js";
 
 const app = express();
 
@@ -32,30 +33,18 @@ app.get("/api/v1/health", (req, res) => {
   });
 });
 
-// Authentication routes
 app.use("/api/v1/auth", authRoutes);
-// patient-profile routes
 app.use("/api/v1/patient-profile", patientProfileRoutes);
-// doctor-profile routes
 app.use("/api/v1/doctor-profile", doctorProfileRoutes);
-// doctor availability route
 app.use("/api/v1/doctor-availability", doctorAvailabilityRoutes);
-// appointments route
 app.use("/api/v1/appointments", appointmentRoutes);
-// medical records route
 app.use("/api/v1/medical-records", medicalRecordRoutes);
-// prescription route
 app.use("/api/v1/prescriptions", prescriptionRoutes);
-// laboratory route
 app.use("/api/v1/laboratory-profiles", laboratoryProfileRoutes);
-// laboratory tests route
 app.use("/api/v1/laboratory-tests", laboratoryTestRoutes);
-// laboratory orders route
 app.use("/api/v1/laboratory-orders", laboratoryOrderRoutes);
-// chemist profile route
 app.use("/api/v1/chemist-profiles", chemistProfileRoutes);
-// pharmacy medicines route
 app.use("/api/v1/pharmacy-medicines", pharmacyMedicineRoutes);
-// Medicine Inventory route
 app.use("/api/v1/pharmacy-inventory", pharmacyInventoryRoutes);
+app.use("/api/v1/pharmacy-orders", pharmacyOrderRoutes);
 export default app;
