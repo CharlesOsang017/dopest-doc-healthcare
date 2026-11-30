@@ -311,3 +311,61 @@ export const updateChemistVerification = async (req, res) => {
     });
   }
 };
+
+export const getPublicChemists = async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      50,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 10),
+    );
+
+    const filter = {
+      isVerified: true,
+      isAcceptingOrders: true,
+    };
+
+    if (req.query.city) {
+      filter["address.city"] = {
+        $regex: req.query.city.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        $options: "i",
+      };
+    }
+
+    if (req.query.service) {
+      filter.services = {
+        $regex: req.query.service.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        $options: "i",
+      };
+    }
+
+    const [profiles, total] = await Promise.all([
+      ChemistProfile.find(filter)
+        .select(
+          "pharmacyName contactPerson phone email address services operatingHours profilePhoto isVerified",
+        )
+        .sort({ pharmacyName: 1, _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+
+      ChemistProfile.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      pageSize: limit,
+      profiles,
+    });
+  } catch (error) {
+    console.error("Get public chemists error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve pharmacies.",
+    });
+  }
+};

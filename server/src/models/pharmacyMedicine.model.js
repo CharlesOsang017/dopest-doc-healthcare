@@ -1,0 +1,141 @@
+import mongoose from "mongoose";
+
+const pharmacyMedicineSchema = new mongoose.Schema(
+  {
+    pharmacy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ChemistProfile",
+      required: true,
+      index: true,
+    },
+
+    medicineName: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 200,
+    },
+
+    genericName: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 200,
+    },
+
+    brandName: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 200,
+    },
+
+    category: {
+      type: String,
+      trim: true,
+      default: "General",
+      maxlength: 100,
+    },
+
+    description: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 2000,
+    },
+
+    strength: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 100,
+    },
+
+    dosageForm: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 100,
+    },
+
+    packSize: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 100,
+    },
+
+    price: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    stockQuantity: {
+      type: Number,
+      required: true,
+      min: 0,
+      default: 0,
+    },
+
+    requiresPrescription: {
+      type: Boolean,
+      default: false,
+    },
+
+    manufacturer: {
+      type: String,
+      trim: true,
+      default: "",
+      maxlength: 200,
+    },
+
+    expiryDate: {
+      type: Date,
+      default: null,
+    },
+
+    image: {
+      type: String,
+      default: "",
+    },
+
+    imagePublicId: {
+      type: String,
+      default: "",
+    },
+
+    isAvailable: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
+  },
+  {
+    timestamps: true,
+  },
+);
+
+pharmacyMedicineSchema.index(
+  { pharmacy: 1, medicineName: 1, strength: 1, dosageForm: 1 },
+  { unique: true },
+);
+
+pharmacyMedicineSchema.index({
+  pharmacy: 1,
+  category: 1,
+  isAvailable: 1,
+});
+
+pharmacyMedicineSchema.index({
+  medicineName: "text",
+  genericName: "text",
+  brandName: "text",
+});
+
+const PharmacyMedicine = mongoose.model(
+  "PharmacyMedicine",
+  pharmacyMedicineSchema,
+);
+
+export default PharmacyMedicine;

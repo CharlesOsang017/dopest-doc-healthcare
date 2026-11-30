@@ -348,3 +348,19 @@ export const validationSchema = z.object({
   isVerified: z.boolean(),
   verificationNotes: z.string().trim().max(1000).optional(),
 });
+
+export const medicineSchema = z.object({
+  medicineName: z.string().trim().min(2).max(200),
+  genericName: z.string().trim().max(200).optional(),
+  brandName: z.string().trim().max(200).optional(),
+  category: z.string().trim().max(100).optional(),
+  description: z.string().trim().max(2000).optional(),
+  strength: z.string().trim().max(100).optional(),
+  dosageForm: z.string().trim().max(100).optional(),
+  packSize: z.string().trim().max(100).optional(),
+  price: z.number().min(0),
+  stockQuantity: z.number().int().min(0),
+  requiresPrescription: z.boolean().optional(),
+  manufacturer: z.string().trim().max(200).optional(),
+  expiryDate: z.coerce.date().nullable().optional(),
+});
