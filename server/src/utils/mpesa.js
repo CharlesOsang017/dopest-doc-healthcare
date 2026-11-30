@@ -1,0 +1,266 @@
+let cachedAccessToken = null;
+let tokenExpiresAt = 0;
+
+const getMpesaBaseUrl = () => {
+  const environment = process.env.MPESA_ENVIRONMENT;
+
+  if (environment === "sandbox") {
+    return "https://sandbox.safaricom.co.ke";
+  }
+
+  if (environment === "production") {
+    return "https://api.safaricom.co.ke";
+  }
+
+  throw new Error("Invalid M-Pesa environment configuration.");
+};
+
+const getNairobiTimestamp = () => {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+
+  const values = Object.fromEntries(
+    parts
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value]),
+  );
+
+  return (
+    values.year +
+    values.month +
+    values.day +
+    values.hour +
+    values.minute +
+    values.second
+  );
+};
+
+export const getMpesaAccessToken = async () => {
+  // Temporarily fetch a fresh token for every STK Push request.
+  cachedAccessToken = null;
+  tokenExpiresAt = 0;
+
+  const consumerKey = process.env.MPESA_CONSUMER_KEY?.trim();
+  const consumerSecret = process.env.MPESA_CONSUMER_SECRET?.trim();
+
+  if (!consumerKey || !consumerSecret) {
+    throw new Error("M-Pesa API credentials are not configured.");
+  }
+
+  const credentials = Buffer.from(`${consumerKey}:${consumerSecret}`).toString(
+    "base64",
+  );
+
+  const response = await fetch(
+    `${getMpesaBaseUrl()}/oauth/v1/generate?grant_type=client_credentials`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Basic ${credentials}`,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(15000),
+    },
+  );
+
+  const data = await response.json();
+
+  if (!response.ok || !data.access_token) {
+    console.error("M-Pesa OAuth error:", {
+      status: response.status,
+      error: data.error,
+      errorDescription: data.error_description,
+      message: data.errorMessage,
+    });
+
+    throw new Error(
+      "M-Pesa authentication failed. Check your Daraja sandbox credentials.",
+    );
+  }
+
+  cachedAccessToken = data.access_token.trim();
+
+  const expiresIn = Number(data.expires_in || 3600);
+
+  tokenExpiresAt = Date.now() + Math.max(expiresIn - 60, 30) * 1000;
+
+  return cachedAccessToken;
+};
+
+export const initiateMpesaStkPush = async ({
+  phoneNumber,
+  amount,
+  orderNumber,
+}) => {
+  const shortcode = process.env.MPESA_SHORTCODE;
+  const passkey = process.env.MPESA_PASSKEY;
+  const callbackUrl = process.env.MPESA_CALLBACK_URL;
+
+  if (!shortcode || !passkey || !callbackUrl) {
+    throw new Error("M-Pesa STK Push configuration is incomplete.");
+  }
+
+  if (typeof phoneNumber !== "string" || !/^254[17]\d{8}$/.test(phoneNumber)) {
+    throw new Error("A valid Kenyan M-Pesa phone number is required.");
+  }
+
+  if (!Number.isInteger(amount) || amount < 1) {
+    throw new Error("M-Pesa payment amount must be a positive integer.");
+  }
+
+  if (!orderNumber) {
+    throw new Error("An order reference is required.");
+  }
+
+  let parsedCallbackUrl;
+
+  try {
+    parsedCallbackUrl = new URL(callbackUrl);
+  } catch {
+    throw new Error("The M-Pesa callback URL is invalid.");
+  }
+
+  if (parsedCallbackUrl.protocol !== "https:") {
+    throw new Error("The M-Pesa callback URL must use HTTPS.");
+  }
+
+  const accessToken = await getMpesaAccessToken();
+  const timestamp = getNairobiTimestamp();
+
+  const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString(
+    "base64",
+  );
+
+  const payload = {
+    BusinessShortCode: shortcode,
+    Password: password,
+    Timestamp: timestamp,
+    TransactionType: "CustomerPayBillOnline",
+    Amount: amount,
+    PartyA: phoneNumber,
+    PartyB: shortcode,
+    PhoneNumber: phoneNumber,
+    CallBackURL: callbackUrl,
+    AccountReference: orderNumber,
+    TransactionDesc: `Payment for ${orderNumber}`,
+  };
+
+  const response = await fetch(
+    `${getMpesaBaseUrl()}/mpesa/stkpush/v1/processrequest`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20000),
+    },
+  );
+
+  const data = await response.json();
+
+  if (!response.ok || data.ResponseCode !== "0") {
+    console.error("Daraja STK Push response:", {
+      httpStatus: response.status,
+      errorCode: data.errorCode,
+      errorMessage: data.errorMessage,
+      responseCode: data.ResponseCode,
+      responseDescription: data.ResponseDescription,
+      requestId: data.requestId,
+    });
+
+    throw new Error(
+      data.errorMessage ||
+        data.ResponseDescription ||
+        "Unable to initiate M-Pesa STK Push.",
+    );
+  }
+
+  return {
+    merchantRequestId: data.MerchantRequestID,
+    checkoutRequestId: data.CheckoutRequestID,
+    responseCode: data.ResponseCode,
+    responseDescription: data.ResponseDescription,
+    customerMessage: data.CustomerMessage,
+  };
+};
+
+export const queryMpesaStkPush = async (checkoutRequestId) => {
+  if (!checkoutRequestId || typeof checkoutRequestId !== "string") {
+    throw new Error("A valid CheckoutRequestID is required.");
+  }
+
+  const shortcode = process.env.MPESA_SHORTCODE?.trim();
+  const passkey = process.env.MPESA_PASSKEY?.trim();
+
+  if (!shortcode || !passkey) {
+    throw new Error("M-Pesa shortcode or passkey is not configured.");
+  }
+
+  const accessToken = await getMpesaAccessToken();
+
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+
+  const values = Object.fromEntries(
+    parts
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value]),
+  );
+
+  const timestamp =
+    `${values.year}${values.month}${values.day}` +
+    `${values.hour}${values.minute}${values.second}`;
+
+  const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString(
+    "base64",
+  );
+
+  const response = await fetch(
+    `${getMpesaBaseUrl()}/mpesa/stkpushquery/v1/query`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        BusinessShortCode: shortcode,
+        Password: password,
+        Timestamp: timestamp,
+        CheckoutRequestID: checkoutRequestId,
+      }),
+    },
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    console.error("Daraja STK Query response:", {
+      httpStatus: response.status,
+      errorCode: data.errorCode,
+      errorMessage: data.errorMessage,
+    });
+
+    throw new Error(data.errorMessage || "Unable to query M-Pesa transaction.");
+  }
+
+  return data;
+};

@@ -1,12 +1,6 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
 import { z } from "zod";
-import {
-  cancelPharmacyOrderSchema,
-  createPharmacyOrderSchema,
-  rejectPharmacyOrderSchema,
-  updatePharmacyOrderProgressSchema,
-} from "../schemas.js";
 import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
 import PharmacyOrder from "../models/pharmacyOrder.model.js";
@@ -935,9 +929,41 @@ export const updatePharmacyOrderProgress = async (req, res) => {
     if (req.user.role !== "chemist") {
       return res.status(403).json({
         success: false,
-        message: "Only chemists can update pharmacy order progress.",
+        message: "Only pharmacies can update order progress.",
       });
     }
+
+    const validationSchema = z
+      .object({
+        status: z.enum([
+          "processing",
+          "ready-for-pickup",
+          "out-for-delivery",
+          "delivered",
+        ]),
+        courierName: z.string().trim().max(100).optional().default(""),
+        courierTrackingNumber: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .default(""),
+        trackingUrl: z.string().trim().max(1000).optional().default(""),
+      })
+      .strict();
+
+    const validation = validationSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid pharmacy order progress information.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const { status, courierName, courierTrackingNumber, trackingUrl } =
+      validation.data;
 
     const { orderId } = req.params;
 
@@ -948,27 +974,23 @@ export const updatePharmacyOrderProgress = async (req, res) => {
       });
     }
 
-    const schema = z.object({
-      status: z.enum([
-        "processing",
-        "ready-for-pickup",
-        "out-for-delivery",
-        "delivered",
-      ]),
-      trackingNumber: z.string().trim().max(200).optional(),
-    });
+    if (trackingUrl) {
+      try {
+        const parsedUrl = new URL(trackingUrl);
 
-    const validation = schema.safeParse(req.body);
-
-    if (!validation.success) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid pharmacy order progress information.",
-        errors: validation.error.flatten(),
-      });
+        if (parsedUrl.protocol !== "https:") {
+          return res.status(400).json({
+            success: false,
+            message: "Tracking URL must use HTTPS.",
+          });
+        }
+      } catch {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid courier tracking URL.",
+        });
+      }
     }
-
-    const { status, trackingNumber } = validation.data;
 
     const pharmacy = await ChemistProfile.findOne({
       user: req.user._id,
@@ -978,12 +1000,12 @@ export const updatePharmacyOrderProgress = async (req, res) => {
     if (!pharmacy) {
       return res.status(403).json({
         success: false,
-        message: "Your pharmacy profile must be verified.",
+        message: "Verified pharmacy profile not found.",
       });
     }
 
     let updatedOrder;
-    let failure = null;
+    let trackingNumber = null;
 
     await session.withTransaction(async () => {
       const order = await PharmacyOrder.findOne({
@@ -992,54 +1014,82 @@ export const updatePharmacyOrderProgress = async (req, res) => {
       }).session(session);
 
       if (!order) {
-        failure = {
-          status: 404,
-          message: "Pharmacy order not found.",
-        };
-        return;
+        throw createOrderError(404, "Pharmacy order not found.");
       }
 
       const previousStatus = order.status;
 
       const allowedTransitions = {
         accepted: ["processing"],
-        processing:
-          order.fulfillmentMethod === "pickup"
-            ? ["ready-for-pickup"]
-            : ["out-for-delivery"],
+        processing: ["ready-for-pickup", "out-for-delivery"],
         "ready-for-pickup": ["delivered"],
         "out-for-delivery": ["delivered"],
       };
 
       if (!allowedTransitions[previousStatus]?.includes(status)) {
-        failure = {
-          status: 400,
-          message: `Cannot change order status from ${previousStatus} to ${status}.`,
-        };
-        return;
+        throw createOrderError(
+          400,
+          `Cannot change order status from ${previousStatus} to ${status}.`,
+        );
       }
 
-      if (status === "out-for-delivery" && !trackingNumber) {
-        failure = {
-          status: 400,
-          message: "A tracking number is required for delivery.",
-        };
-        return;
+      if (
+        status === "ready-for-pickup" &&
+        order.fulfillmentMethod !== "pickup"
+      ) {
+        throw createOrderError(
+          400,
+          "Only pickup orders can be marked ready for pickup.",
+        );
+      }
+
+      if (
+        status === "out-for-delivery" &&
+        order.fulfillmentMethod !== "delivery"
+      ) {
+        throw createOrderError(400, "Only delivery orders can be dispatched.");
+      }
+
+      if (
+        status === "delivered" &&
+        order.fulfillmentMethod === "delivery" &&
+        !order.trackingNumber
+      ) {
+        throw createOrderError(
+          400,
+          "Delivery tracking information is missing.",
+        );
       }
 
       const updateFields = {
         status,
       };
 
-      if (trackingNumber) {
+      let auditNotes = `Order status changed from ${previousStatus} to ${status}.`;
+
+      if (status === "out-for-delivery") {
+        trackingNumber =
+          order.trackingNumber ||
+          `DD-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+
         updateFields.trackingNumber = trackingNumber;
+
+        updateFields.courierName = courierName;
+        updateFields.courierTrackingNumber = courierTrackingNumber;
+        updateFields.trackingUrl = trackingUrl;
+
+        auditNotes += ` Internal tracking number: ${trackingNumber}.`;
+
+        if (courierName) {
+          auditNotes += ` Courier: ${courierName}.`;
+        }
       }
 
       if (status === "delivered") {
         updateFields.deliveredAt = new Date();
       }
 
-      const orderUpdate = await PharmacyOrder.findOneAndUpdate(
+      const updated = await PharmacyOrder.findOneAndUpdate(
         {
           _id: order._id,
           pharmacy: pharmacy._id,
@@ -1055,19 +1105,17 @@ export const updatePharmacyOrderProgress = async (req, res) => {
         },
       );
 
-      if (!orderUpdate) {
-        throw new Error("The pharmacy order status changed. Please try again.");
+      if (!updated) {
+        throw createOrderError(
+          409,
+          "The order was modified by another request. Please try again.",
+        );
       }
-
-      const auditNotes =
-        status === "out-for-delivery"
-          ? `Order dispatched. Tracking number: ${trackingNumber}`
-          : `Order status changed from ${previousStatus} to ${status}.`;
 
       await PharmacyOrderAudit.create(
         [
           {
-            order: orderUpdate._id,
+            order: updated._id,
             performedBy: req.user._id,
             action: status,
             previousStatus,
@@ -1078,15 +1126,8 @@ export const updatePharmacyOrderProgress = async (req, res) => {
         { session },
       );
 
-      updatedOrder = orderUpdate;
+      updatedOrder = updated;
     });
-
-    if (failure) {
-      return res.status(failure.status).json({
-        success: false,
-        message: failure.message,
-      });
-    }
 
     await updatedOrder.populate([
       {
@@ -1095,11 +1136,11 @@ export const updatePharmacyOrderProgress = async (req, res) => {
       },
       {
         path: "pharmacy",
-        select: "pharmacyName phone email",
+        select: "pharmacyName phone email address",
       },
       {
         path: "items.medicine",
-        select: "medicineName genericName strength dosageForm",
+        select: "medicineName genericName strength dosageForm image",
       },
     ]);
 
@@ -1109,11 +1150,19 @@ export const updatePharmacyOrderProgress = async (req, res) => {
       order: updatedOrder,
     });
   } catch (error) {
-    console.error("Update pharmacy order progress error:", error);
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Unable to generate a unique tracking number. Please try again.",
+      });
+    }
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to update pharmacy order progress.",
+      message: error.status
+        ? error.message
+        : "Unable to update pharmacy order progress.",
     });
   } finally {
     await session.endSession();

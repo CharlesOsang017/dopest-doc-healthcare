@@ -437,3 +437,8 @@ export const updatePharmacyOrderProgressSchema = z.object({
 export const cancelPharmacyOrderSchema = z.object({
   cancellationReason: z.string().trim().min(3).max(1000),
 });
+
+export const initiatePaymentSchema = z.object({
+  orderId: z.string().regex(/^[a-f\d]{24}$/i),
+  phoneNumber: z.string().regex(/^254[17]\d{8}$/),
+});

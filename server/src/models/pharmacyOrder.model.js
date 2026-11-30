@@ -275,6 +275,27 @@ const pharmacyOrderSchema = new mongoose.Schema(
     trackingNumber: {
       type: String,
       trim: true,
+      default: null,
+    },
+
+    courierName: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: "",
+    },
+
+    courierTrackingNumber: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: "",
+    },
+
+    trackingUrl: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
       default: "",
     },
   },
@@ -296,6 +317,15 @@ pharmacyOrderSchema.index({
   status: 1,
   createdAt: -1,
 });
+pharmacyOrderSchema.index(
+  { trackingNumber: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      trackingNumber: { $type: "string" },
+    },
+  },
+);
 
 const PharmacyOrder = mongoose.model("PharmacyOrder", pharmacyOrderSchema);
 
