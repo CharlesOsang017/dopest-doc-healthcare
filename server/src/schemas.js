@@ -420,3 +420,20 @@ export const createPharmacyOrderSchema = z.object({
 
   notes: z.string().trim().max(2000).optional(),
 });
+
+export const rejectPharmacyOrderSchema = z.object({
+  rejectionReason: z.string().trim().min(3).max(1000),
+});
+
+export const updatePharmacyOrderProgressSchema = z.object({
+  status: z.enum([
+    "processing",
+    "ready-for-pickup",
+    "out-for-delivery",
+    "delivered",
+  ]),
+  trackingNumber: z.string().trim().max(200).optional(),
+});
+export const cancelPharmacyOrderSchema = z.object({
+  cancellationReason: z.string().trim().min(3).max(1000),
+});
