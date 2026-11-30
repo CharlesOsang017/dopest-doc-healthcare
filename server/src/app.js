@@ -13,6 +13,7 @@ import laboratoryTestRoutes from "./routes/laboratoryTest.route.js";
 import laboratoryOrderRoutes from "./routes/laboratoryOrder.route.js";
 import chemistProfileRoutes from "./routes/chemistProfile.route.js";
 import pharmacyMedicineRoutes from "./routes/pharmacyMedicine.route.js";
+import pharmacyInventoryRoutes from "./routes/pharmacyInventory.route.js";
 
 const app = express();
 
@@ -55,4 +56,6 @@ app.use("/api/v1/laboratory-orders", laboratoryOrderRoutes);
 app.use("/api/v1/chemist-profiles", chemistProfileRoutes);
 // pharmacy medicines route
 app.use("/api/v1/pharmacy-medicines", pharmacyMedicineRoutes);
+// Medicine Inventory route
+app.use("/api/v1/pharmacy-inventory", pharmacyInventoryRoutes);
 export default app;

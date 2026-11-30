@@ -364,3 +364,17 @@ export const medicineSchema = z.object({
   manufacturer: z.string().trim().max(200).optional(),
   expiryDate: z.coerce.date().nullable().optional(),
 });
+
+export const inventoryAdjustmentSchema = z.object({
+  movementType: z.enum([
+    "stock-in",
+    "stock-out",
+    "adjustment",
+    "return",
+    "expired",
+    "damaged",
+  ]),
+  quantity: z.number().int().positive(),
+  reason: z.string().trim().min(3).max(1000),
+  reference: z.string().trim().max(200).optional(),
+});
