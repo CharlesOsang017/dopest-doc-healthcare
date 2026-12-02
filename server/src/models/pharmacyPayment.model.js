@@ -62,7 +62,6 @@ const pharmacyPaymentSchema = new mongoose.Schema(
       index: true,
     },
 
-    // M-Pesa STK Push details
     phoneNumber: {
       type: String,
       trim: true,
@@ -96,7 +95,6 @@ const pharmacyPaymentSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Payment response details
     resultCode: {
       type: Number,
       default: null,
@@ -144,6 +142,19 @@ const pharmacyPaymentSchema = new mongoose.Schema(
   },
 );
 
+// One active payment per pharmacy order.
+pharmacyPaymentSchema.index(
+  { order: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      $or: [{ status: "pending" }, { status: "processing" }],
+    },
+    name: "unique_active_payment_per_order",
+  },
+);
+
+// Prevent duplicate Safaricom checkout references.
 pharmacyPaymentSchema.index(
   { checkoutRequestId: 1 },
   {
@@ -154,6 +165,7 @@ pharmacyPaymentSchema.index(
   },
 );
 
+// Prevent duplicate Safaricom merchant references.
 pharmacyPaymentSchema.index(
   { merchantRequestId: 1 },
   {
@@ -164,6 +176,7 @@ pharmacyPaymentSchema.index(
   },
 );
 
+// Prevent the same M-Pesa receipt from being recorded twice.
 pharmacyPaymentSchema.index(
   { mpesaReceiptNumber: 1 },
   {

@@ -978,10 +978,14 @@ export const updatePharmacyOrderProgress = async (req, res) => {
       try {
         const parsedUrl = new URL(trackingUrl);
 
-        if (parsedUrl.protocol !== "https:") {
+        if (
+          parsedUrl.protocol !== "https:" ||
+          parsedUrl.username ||
+          parsedUrl.password
+        ) {
           return res.status(400).json({
             success: false,
-            message: "Tracking URL must use HTTPS.",
+            message: "Tracking URL must be a valid HTTPS URL.",
           });
         }
       } catch {
@@ -1033,6 +1037,22 @@ export const updatePharmacyOrderProgress = async (req, res) => {
         );
       }
 
+      // Payment safeguard:
+      // Prepaid orders must have a successful payment before processing.
+      if (status === "processing") {
+        const prepaidMethods = ["mpesa", "card", "bank-transfer"];
+
+        if (
+          prepaidMethods.includes(order.paymentMethod) &&
+          order.paymentStatus !== "paid"
+        ) {
+          throw createOrderError(
+            400,
+            "Payment must be completed before this order can be processed.",
+          );
+        }
+      }
+
       if (
         status === "ready-for-pickup" &&
         order.fulfillmentMethod !== "pickup"
@@ -1073,7 +1093,6 @@ export const updatePharmacyOrderProgress = async (req, res) => {
           `DD-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
         updateFields.trackingNumber = trackingNumber;
-
         updateFields.courierName = courierName;
         updateFields.courierTrackingNumber = courierTrackingNumber;
         updateFields.trackingUrl = trackingUrl;
