@@ -63,9 +63,28 @@ const parseMpesaTransactionDate = (value) => {
   return new Date(nairobiTimestamp - 3 * 60 * 60 * 1000);
 };
 
-// ============================================
-// INITIATE PHARMACY PAYMENT
-// ============================================
+const getPaymentPagination = (query) => {
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
+  const limit = Math.min(
+    100,
+    Math.max(1, Number.parseInt(query.limit, 10) || 10),
+  );
+
+  return {
+    page,
+    limit,
+    skip: (page - 1) * limit,
+  };
+};
+
+const allowedPaymentStatuses = [
+  "pending",
+  "processing",
+  "successful",
+  "failed",
+  "cancelled",
+  "refunded",
+];
 
 export const initiatePharmacyPayment = async (req, res) => {
   let payment;
@@ -243,10 +262,6 @@ export const initiatePharmacyPayment = async (req, res) => {
     await session.endSession();
   }
 };
-
-// ============================================
-// HANDLE M-PESA CALLBACK
-// ============================================
 
 export const handleMpesaCallback = async (req, res) => {
   const session = await mongoose.startSession();
@@ -430,10 +445,6 @@ export const handleMpesaCallback = async (req, res) => {
     await session.endSession();
   }
 };
-
-// ============================================
-// RECONCILE PHARMACY PAYMENT
-// ============================================
 
 export const reconcilePharmacyPayment = async (req, res) => {
   let session;
@@ -698,5 +709,297 @@ export const reconcilePharmacyPayment = async (req, res) => {
     if (session) {
       await session.endSession();
     }
+  }
+};
+
+export const getPatientPharmacyPayments = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can view their pharmacy payment history.",
+      });
+    }
+
+    const { page, limit, skip } = getPaymentPagination(req.query);
+    const filter = {
+      patient: req.user._id,
+    };
+
+    if (req.query.status) {
+      if (!allowedPaymentStatuses.includes(req.query.status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid payment status filter.",
+        });
+      }
+
+      filter.status = req.query.status;
+    }
+
+    const [payments, total] = await Promise.all([
+      PharmacyPayment.find(filter)
+        .populate("order", "orderNumber status paymentStatus")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+
+      PharmacyPayment.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      payments,
+    });
+  } catch (error) {
+    console.error("Get patient pharmacy payments error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve pharmacy payment history.",
+    });
+  }
+};
+
+export const getPatientPharmacyPayment = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can view their pharmacy payment details.",
+      });
+    }
+
+    const { paymentId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(paymentId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid pharmacy payment ID.",
+      });
+    }
+
+    const payment = await PharmacyPayment.findOne({
+      _id: paymentId,
+      patient: req.user._id,
+    })
+      .populate(
+        "order",
+        "orderNumber status paymentStatus items totalAmount currency deliveryMethod",
+      )
+      .populate("pharmacy", "pharmacyName phone email address")
+      .lean();
+
+    if (!payment) {
+      return res.status(404).json({
+        success: false,
+        message: "Pharmacy payment not found.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      payment,
+    });
+  } catch (error) {
+    console.error("Get patient pharmacy payment error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve pharmacy payment details.",
+    });
+  }
+};
+
+export const getPharmacyReceivedPayments = async (req, res) => {
+  try {
+    if (req.user.role !== "chemist") {
+      return res.status(403).json({
+        success: false,
+        message: "Only pharmacies can view received payments.",
+      });
+    }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!pharmacy) {
+      return res.status(403).json({
+        success: false,
+        message: "A verified pharmacy profile is required.",
+      });
+    }
+
+    const { page, limit, skip } = getPaymentPagination(req.query);
+
+    const filter = {
+      pharmacy: pharmacy._id,
+    };
+
+    if (req.query.status) {
+      if (!allowedPaymentStatuses.includes(req.query.status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid payment status filter.",
+        });
+      }
+
+      filter.status = req.query.status;
+    }
+
+    const [payments, total] = await Promise.all([
+      PharmacyPayment.find(filter)
+        .populate("order", "orderNumber status paymentStatus")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+
+      PharmacyPayment.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      payments,
+    });
+  } catch (error) {
+    console.error("Get pharmacy received payments error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve pharmacy received payments.",
+    });
+  }
+};
+
+export const getPharmacyPaymentStatistics = async (req, res) => {
+  try {
+    if (req.user.role !== "chemist") {
+      return res.status(403).json({
+        success: false,
+        message: "Only pharmacies can view payment statistics.",
+      });
+    }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!pharmacy) {
+      return res.status(403).json({
+        success: false,
+        message: "A verified pharmacy profile is required.",
+      });
+    }
+
+    const [statistics] = await PharmacyPayment.aggregate([
+      {
+        $match: {
+          pharmacy: pharmacy._id,
+        },
+      },
+      {
+        $group: {
+          _id: null,
+
+          totalPayments: {
+            $sum: 1,
+          },
+
+          successfulPayments: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "successful"] }, 1, 0],
+            },
+          },
+
+          pendingProcessingPayments: {
+            $sum: {
+              $cond: [{ $in: ["$status", ["pending", "processing"]] }, 1, 0],
+            },
+          },
+
+          failedPayments: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "failed"] }, 1, 0],
+            },
+          },
+
+          totalSuccessfulAmount: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "successful"] }, "$amount", 0],
+            },
+          },
+        },
+      },
+    ]);
+
+    const paymentsByMethod = await PharmacyPayment.aggregate([
+      {
+        $match: {
+          pharmacy: pharmacy._id,
+        },
+      },
+      {
+        $group: {
+          _id: "$paymentMethod",
+
+          totalPayments: {
+            $sum: 1,
+          },
+
+          successfulPayments: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "successful"] }, 1, 0],
+            },
+          },
+
+          successfulAmount: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "successful"] }, "$amount", 0],
+            },
+          },
+        },
+      },
+      {
+        $sort: {
+          _id: 1,
+        },
+      },
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      statistics: {
+        totalPayments: statistics?.totalPayments || 0,
+        successfulPayments: statistics?.successfulPayments || 0,
+        pendingProcessingPayments: statistics?.pendingProcessingPayments || 0,
+        failedPayments: statistics?.failedPayments || 0,
+        totalSuccessfulAmount: statistics?.totalSuccessfulAmount || 0,
+        currency: "KES",
+        paymentsByMethod: paymentsByMethod.map((item) => ({
+          paymentMethod: item._id,
+          totalPayments: item.totalPayments,
+          successfulPayments: item.successfulPayments,
+          successfulAmount: item.successfulAmount,
+        })),
+      },
+    });
+  } catch (error) {
+    console.error("Get pharmacy payment statistics error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve pharmacy payment statistics.",
+    });
   }
 };
