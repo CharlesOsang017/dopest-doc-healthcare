@@ -1,9 +1,13 @@
 import mongoose from "mongoose";
-import { initiatePaymentSchema } from "../schemas.js";
+import {
+  createPharmacyRefundSchema,
+  initiatePaymentSchema,
+} from "../schemas.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
 import PharmacyPayment from "../models/pharmacyPayment.model.js";
 import { initiateMpesaStkPush, queryMpesaStkPush } from "../utils/mpesa.js";
 import PharmacyOrder from "../models/pharmacyOrder.model.js";
+import PharmacyRefund from "../models/pharmacyRefund.model.js";
 
 const createOrderError = (status, message) => {
   const error = new Error(message);
@@ -1001,5 +1005,485 @@ export const getPharmacyPaymentStatistics = async (req, res) => {
       success: false,
       message: "Unable to retrieve pharmacy payment statistics.",
     });
+  }
+};
+
+export const createPatientPharmacyRefund = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can request pharmacy payment refunds.",
+      });
+    }
+
+    const validation = createPharmacyRefundSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid refund request information.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const { paymentId, reason } = validation.data;
+
+    let refund;
+
+    await session.withTransaction(async () => {
+      const payment = await PharmacyPayment.findOne({
+        _id: paymentId,
+        patient: req.user._id,
+      }).session(session);
+
+      if (!payment) {
+        throw createOrderError(404, "Pharmacy payment not found.");
+      }
+
+      if (payment.status !== "successful") {
+        throw createOrderError(
+          400,
+          "Only successful payments can be submitted for a refund.",
+        );
+      }
+
+      const existingRefund = await PharmacyRefund.findOne({
+        payment: payment._id,
+        status: {
+          $in: ["pending", "approved", "processing"],
+        },
+      }).session(session);
+
+      if (existingRefund) {
+        throw createOrderError(
+          409,
+          "An active refund request already exists for this payment.",
+        );
+      }
+
+      const createdRefunds = await PharmacyRefund.create(
+        [
+          {
+            payment: payment._id,
+            order: payment.order,
+            patient: payment.patient,
+            pharmacy: payment.pharmacy,
+            amount: payment.amount,
+            currency: payment.currency,
+            reason,
+            status: "pending",
+          },
+        ],
+        { session },
+      );
+
+      refund = createdRefunds[0];
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Pharmacy refund request submitted successfully.",
+      refund,
+    });
+  } catch (error) {
+    console.error("Create pharmacy refund request error:", error);
+
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "An active refund request already exists for this payment.",
+      });
+    }
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.status
+        ? error.message
+        : "Unable to submit pharmacy refund request.",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
+
+export const getPharmacyRefundRequests = async (req, res) => {
+  try {
+    if (req.user.role !== "chemist") {
+      return res.status(403).json({
+        success: false,
+        message: "Only pharmacies can view refund requests.",
+      });
+    }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!pharmacy) {
+      return res.status(403).json({
+        success: false,
+        message: "A verified pharmacy profile is required.",
+      });
+    }
+
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 10),
+    );
+
+    const filter = {
+      pharmacy: pharmacy._id,
+    };
+
+    const allowedStatuses = [
+      "pending",
+      "approved",
+      "rejected",
+      "processing",
+      "completed",
+      "failed",
+      "cancelled",
+    ];
+
+    if (req.query.status) {
+      if (!allowedStatuses.includes(req.query.status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid refund status filter.",
+        });
+      }
+
+      filter.status = req.query.status;
+    }
+
+    const [refunds, total] = await Promise.all([
+      PharmacyRefund.find(filter)
+        .populate(
+          "payment",
+          "amount currency paymentMethod status mpesaReceiptNumber",
+        )
+        .populate("order", "orderNumber status paymentStatus")
+        .populate("patient", "firstName lastName email")
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+
+      PharmacyRefund.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      refunds,
+    });
+  } catch (error) {
+    console.error("Get pharmacy refund requests error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve pharmacy refund requests.",
+    });
+  }
+};
+
+export const reviewPharmacyRefundRequest = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  try {
+    if (req.user.role !== "chemist") {
+      return res.status(403).json({
+        success: false,
+        message: "Only pharmacies can review refund requests.",
+      });
+    }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!pharmacy) {
+      return res.status(403).json({
+        success: false,
+        message: "A verified pharmacy profile is required.",
+      });
+    }
+
+    const { action, reviewNote } = req.body;
+
+    if (!["approve", "reject"].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        message: "Action must be approve or reject.",
+      });
+    }
+
+    if (
+      reviewNote !== undefined &&
+      (typeof reviewNote !== "string" || reviewNote.trim().length > 1000)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Review note cannot exceed 1000 characters.",
+      });
+    }
+
+    let updatedRefund;
+
+    await session.withTransaction(async () => {
+      const refund = await PharmacyRefund.findOne({
+        _id: req.params.refundId,
+        pharmacy: pharmacy._id,
+      }).session(session);
+
+      if (!refund) {
+        throw createOrderError(404, "Refund request not found.");
+      }
+
+      if (refund.status !== "pending") {
+        throw createOrderError(
+          400,
+          "Only pending refund requests can be reviewed.",
+        );
+      }
+
+      refund.status = action === "approve" ? "approved" : "rejected";
+      refund.reviewedBy = req.user._id;
+      refund.reviewedAt = new Date();
+      refund.reviewNote = reviewNote?.trim() || null;
+
+      await refund.save({ session });
+
+      updatedRefund = refund;
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Refund request ${action}d successfully.`,
+      refund: updatedRefund,
+    });
+  } catch (error) {
+    console.error("Review pharmacy refund request error:", error);
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || "Unable to review refund request.",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
+
+export const processPharmacyRefund = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  try {
+    if (req.user.role !== "chemist") {
+      return res.status(403).json({
+        success: false,
+        message: "Only pharmacies can process refunds.",
+      });
+    }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!pharmacy) {
+      return res.status(403).json({
+        success: false,
+        message: "A verified pharmacy profile is required.",
+      });
+    }
+
+    const { refundReference } = req.body;
+
+    if (
+      refundReference !== undefined &&
+      (typeof refundReference !== "string" ||
+        refundReference.trim().length > 150)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid refund reference.",
+      });
+    }
+
+    let updatedRefund;
+
+    await session.withTransaction(async () => {
+      const refund = await PharmacyRefund.findOne({
+        _id: req.params.refundId,
+        pharmacy: pharmacy._id,
+      }).session(session);
+
+      if (!refund) {
+        throw createOrderError(404, "Refund request not found.");
+      }
+
+      if (refund.status !== "approved") {
+        throw createOrderError(400, "Only approved refunds can be processed.");
+      }
+
+      refund.status = "processing";
+
+      if (refundReference?.trim()) {
+        refund.refundReference = refundReference.trim();
+      }
+
+      await refund.save({ session });
+
+      updatedRefund = refund;
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Refund moved to processing successfully.",
+      refund: updatedRefund,
+    });
+  } catch (error) {
+    console.error("Process pharmacy refund error:", error);
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || "Unable to process pharmacy refund.",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
+
+export const completePharmacyRefund = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  try {
+    if (req.user.role !== "chemist") {
+      return res.status(403).json({
+        success: false,
+        message: "Only pharmacies can complete refunds.",
+      });
+    }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!pharmacy) {
+      return res.status(403).json({
+        success: false,
+        message: "A verified pharmacy profile is required.",
+      });
+    }
+
+    const refundReference = req.body?.refundReference;
+
+    if (
+      typeof refundReference !== "string" ||
+      !refundReference.trim() ||
+      refundReference.trim().length > 150
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid refund transaction reference is required.",
+      });
+    }
+
+    let updatedRefund;
+
+    await session.withTransaction(async () => {
+      const refund = await PharmacyRefund.findOne({
+        _id: req.params.refundId,
+        pharmacy: pharmacy._id,
+      }).session(session);
+
+      if (!refund) {
+        throw createOrderError(404, "Refund request not found.");
+      }
+
+      if (refund.status !== "processing") {
+        throw createOrderError(
+          400,
+          "Only processing refunds can be completed.",
+        );
+      }
+
+      const payment = await PharmacyPayment.findById(refund.payment).session(
+        session,
+      );
+
+      if (!payment) {
+        throw createOrderError(404, "Associated payment not found.");
+      }
+
+      if (payment.status !== "successful") {
+        throw createOrderError(
+          400,
+          "Only successful payments can be refunded.",
+        );
+      }
+
+      if (Number(refund.amount) !== Number(payment.amount)) {
+        throw createOrderError(
+          400,
+          "Refund amount must match the original payment amount.",
+        );
+      }
+
+      const order = await PharmacyOrder.findById(refund.order).session(session);
+
+      if (!order) {
+        throw createOrderError(404, "Associated pharmacy order not found.");
+      }
+
+      if (order.paymentStatus !== "paid") {
+        throw createOrderError(
+          400,
+          "The order must have paid status before its payment can be refunded.",
+        );
+      }
+
+      const completedAt = new Date();
+
+      refund.status = "completed";
+      refund.refundReference = refundReference.trim();
+      refund.completedAt = completedAt;
+
+      payment.status = "refunded";
+      payment.refundReference = refundReference.trim();
+      payment.refundedAt = completedAt;
+
+      order.paymentStatus = "refunded";
+
+      await refund.save({ session });
+      await payment.save({ session });
+      await order.save({ session });
+
+      updatedRefund = refund;
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Refund completed successfully.",
+      refund: updatedRefund,
+    });
+  } catch (error) {
+    console.error("Complete pharmacy refund error:", error);
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || "Unable to complete pharmacy refund.",
+    });
+  } finally {
+    await session.endSession();
   }
 };

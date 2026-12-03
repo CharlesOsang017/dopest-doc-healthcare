@@ -442,3 +442,13 @@ export const initiatePaymentSchema = z.object({
   orderId: z.string().regex(/^[a-f\d]{24}$/i),
   phoneNumber: z.string().regex(/^254[17]\d{8}$/),
 });
+
+export const createPharmacyRefundSchema = z.object({
+  paymentId: z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid payment ID."),
+
+  reason: z
+    .string()
+    .trim()
+    .min(10, "Please provide a refund reason of at least 10 characters.")
+    .max(1000, "Refund reason cannot exceed 1000 characters."),
+});
