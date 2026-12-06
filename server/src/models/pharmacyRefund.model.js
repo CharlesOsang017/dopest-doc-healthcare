@@ -105,6 +105,50 @@ const pharmacyRefundSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    // M-Pesa reversal tracking
+    reversalOriginatorConversationId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    reversalConversationId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    reversalTransactionId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    reversalRequestedAt: {
+      type: Date,
+      default: null,
+    },
+
+    reversalResultCode: {
+      type: Number,
+      default: null,
+    },
+
+    reversalResultDescription: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    reversalCallbackPayload: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
+    reversalTimeoutPayload: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -137,6 +181,17 @@ pharmacyRefundSchema.index(
       },
     },
     name: "unique_active_refund_per_payment",
+  },
+);
+
+pharmacyRefundSchema.index(
+  { reversalOriginatorConversationId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      reversalOriginatorConversationId: { $type: "string" },
+    },
+    name: "unique_reversal_originator_conversation",
   },
 );
 

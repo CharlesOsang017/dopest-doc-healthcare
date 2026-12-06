@@ -264,3 +264,78 @@ export const queryMpesaStkPush = async (checkoutRequestId) => {
 
   return data;
 };
+
+export const initiateMpesaReversal = async ({
+  transactionId,
+  amount,
+  remarks = "Pharmacy order refund",
+  occasion = "Pharmacy refund",
+}) => {
+  const initiator = process.env.MPESA_INITIATOR_NAME;
+  const securityCredential = process.env.MPESA_SECURITY_CREDENTIAL;
+  const shortcode = process.env.MPESA_SHORTCODE;
+  const resultUrl = process.env.MPESA_REVERSAL_RESULT_URL;
+  const queueTimeOutUrl = process.env.MPESA_REVERSAL_TIMEOUT_URL;
+
+  if (
+    !initiator ||
+    !securityCredential ||
+    !shortcode ||
+    !resultUrl ||
+    !queueTimeOutUrl
+  ) {
+    throw new Error("Missing M-Pesa Reversal API configuration.");
+  }
+
+  if (typeof transactionId !== "string" || !transactionId.trim()) {
+    throw new Error("A valid original M-Pesa transaction ID is required.");
+  }
+
+  if (!Number.isSafeInteger(Number(amount)) || Number(amount) <= 0) {
+    throw new Error("Reversal amount must be a positive integer.");
+  }
+
+  for (const url of [resultUrl, queueTimeOutUrl]) {
+    if (!url.startsWith("https://")) {
+      throw new Error("M-Pesa reversal callback URLs must use HTTPS.");
+    }
+  }
+
+  const accessToken = await getMpesaAccessToken();
+  const baseUrl = getMpesaBaseUrl();
+
+  const payload = {
+    Initiator: initiator,
+    SecurityCredential: securityCredential,
+    CommandID: "TransactionReversal",
+    TransactionID: transactionId.trim(),
+    Amount: String(amount),
+    ReceiverParty: shortcode,
+    RecieverIdentifierType: "4",
+    ResultURL: resultUrl,
+    QueueTimeOutURL: queueTimeOutUrl,
+    Remarks: remarks.slice(0, 100),
+    Occasion: occasion.slice(0, 100),
+  };
+
+  const response = await fetch(`${baseUrl}/mpesa/reversal/v1/request`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const responseData = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      responseData.errorMessage ||
+        responseData.ResponseDescription ||
+        "M-Pesa reversal request failed.",
+    );
+  }
+
+  return responseData;
+};

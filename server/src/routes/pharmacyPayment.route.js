@@ -12,6 +12,8 @@ import {
   reviewPharmacyRefundRequest,
   processPharmacyRefund,
   completePharmacyRefund,
+  handleMpesaReversalResult,
+  handleMpesaReversalTimeout,
 } from "../controllers/pharmacyPayment.controller.js";
 import { protect } from "../middleware/auth.middleware.js";
 
@@ -26,7 +28,9 @@ router.get("/my-payments", protect, getPatientPharmacyPayments);
 router.get("/statistics", protect, getPharmacyPaymentStatistics);
 router.post("/refunds", protect, createPatientPharmacyRefund);
 router.get("/refunds/received", protect, getPharmacyRefundRequests);
-router.patch("/refunds/:refundId/complete", protect, completePharmacyRefund);
+router.post("/mpesa/reversal/result", handleMpesaReversalResult);
+router.post("/mpesa/reversal/timeout", handleMpesaReversalTimeout);
+// router.patch("/refunds/:refundId/complete", protect, completePharmacyRefund);
 router.patch("/refunds/:refundId/review", protect, reviewPharmacyRefundRequest);
 router.get("/my-payments/:paymentId", protect, getPatientPharmacyPayment);
 router.post("/:paymentId/reconcile", protect, reconcilePharmacyPayment);
