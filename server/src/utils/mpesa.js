@@ -167,6 +167,14 @@ export const initiateMpesaStkPush = async ({
   );
 
   const data = await response.json();
+  console.log("Daraja STK Push raw response:", {
+    httpStatus: response.status,
+    responseCode: data.ResponseCode,
+    responseDescription: data.ResponseDescription,
+    customerMessage: data.CustomerMessage,
+    merchantRequestId: data.MerchantRequestID,
+    checkoutRequestId: data.CheckoutRequestID,
+  });
 
   if (!response.ok || data.ResponseCode !== "0") {
     console.error("Daraja STK Push response:", {
