@@ -16,6 +16,7 @@ import pharmacyMedicineRoutes from "./routes/pharmacyMedicine.route.js";
 import pharmacyInventoryRoutes from "./routes/pharmacyInventory.route.js";
 import pharmacyOrderRoutes from "./routes/pharmacyOrder.route.js";
 import pharmacyPaymentRoutes from "./routes/pharmacyPayment.route.js";
+import laboratoryAvailabilityRoutes from "./routes/laboratoryAvailability.route.js";
 
 const app = express();
 
@@ -49,4 +50,5 @@ app.use("/api/v1/pharmacy-medicines", pharmacyMedicineRoutes);
 app.use("/api/v1/pharmacy-inventory", pharmacyInventoryRoutes);
 app.use("/api/v1/pharmacy-orders", pharmacyOrderRoutes);
 app.use("/api/v1/pharmacy-payments", pharmacyPaymentRoutes);
+app.use("/api/v1/laboratory-availability", laboratoryAvailabilityRoutes);
 export default app;

@@ -452,3 +452,98 @@ export const createPharmacyRefundSchema = z.object({
     .min(10, "Please provide a refund reason of at least 10 characters.")
     .max(1000, "Refund reason cannot exceed 1000 characters."),
 });
+
+const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const availabilityTimeSlotSchema = z.object({
+  startTime: z.string().regex(timePattern, "Invalid start time. Use HH:mm."),
+  endTime: z.string().regex(timePattern, "Invalid end time. Use HH:mm."),
+  capacity: z.number().int().min(1).default(1),
+  isAvailable: z.boolean().optional().default(true),
+});
+
+export const createAvailabilitySchema = z
+  .object({
+    dayOfWeek: z.enum([
+      "monday",
+      "tuesday",
+      "wednesday",
+      "thursday",
+      "friday",
+      "saturday",
+      "sunday",
+    ]),
+
+    availabilityType: z.enum(["fixed-slots", "daily-sessions"]),
+
+    sessionName: z.string().trim().max(100).optional().default(""),
+
+    timeSlots: z.array(availabilityTimeSlotSchema).min(1),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      data.availabilityType === "daily-sessions" &&
+      !data.sessionName.trim()
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sessionName"],
+        message: "A session name is required for daily sessions.",
+      });
+    }
+
+    if (
+      data.availabilityType === "daily-sessions" &&
+      data.timeSlots.length !== 1
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["timeSlots"],
+        message: "A daily session must contain exactly one time range.",
+      });
+    }
+
+    const sortedSlots = [...data.timeSlots].sort((a, b) =>
+      a.startTime.localeCompare(b.startTime),
+    );
+
+    for (let i = 0; i < sortedSlots.length; i++) {
+      const current = sortedSlots[i];
+
+      if (current.startTime >= current.endTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["timeSlots"],
+          message: "Every end time must be later than its start time.",
+        });
+      }
+
+      if (i > 0 && sortedSlots[i - 1].endTime > current.startTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["timeSlots"],
+          message: "Time slots must not overlap.",
+        });
+      }
+    }
+  });
+
+export const updateAvailabilitySchema = z.object({
+  dayOfWeek: z
+    .enum([
+      "monday",
+      "tuesday",
+      "wednesday",
+      "thursday",
+      "friday",
+      "saturday",
+      "sunday",
+    ])
+    .optional(),
+
+  availabilityType: z.enum(["fixed-slots", "daily-sessions"]).optional(),
+
+  sessionName: z.string().trim().max(100).optional(),
+
+  timeSlots: z.array(availabilityTimeSlotSchema).optional(),
+});
