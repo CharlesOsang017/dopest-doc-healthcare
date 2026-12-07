@@ -4,6 +4,7 @@ import {
   createLaboratoryAvailability,
   deactivateLaboratoryAvailability,
   deleteLaboratoryAvailability,
+  getAvailableLaboratorySessions,
   getMyLaboratoryAvailability,
   reactivateLaboratoryAvailability,
   updateLaboratoryAvailability,
@@ -13,6 +14,7 @@ const router = express.Router();
 
 router.post("/", protect, createLaboratoryAvailability);
 router.get("/my", protect, getMyLaboratoryAvailability);
+router.get("/available-sessions", protect, getAvailableLaboratorySessions);
 router.patch("/:availabilityId", protect, updateLaboratoryAvailability);
 router.patch(
   "/:availabilityId/deactivate",

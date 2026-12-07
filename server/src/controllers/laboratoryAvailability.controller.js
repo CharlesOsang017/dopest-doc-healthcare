@@ -6,6 +6,7 @@ import {
   updateAvailabilitySchema,
 } from "../schemas.js";
 import LaboratorySessionBooking from "../models/laboratorySessionBooking.model.js";
+import LaboratoryTest from "../models/laboratoryTest.model.js";
 
 const getVerifiedLaboratory = async (userId) => {
   return LaboratoryProfile.findOne({
@@ -391,6 +392,154 @@ export const deleteLaboratoryAvailability = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to delete laboratory availability.",
+    });
+  }
+};
+
+export const getAvailableLaboratorySessions = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can browse laboratory sessions.",
+      });
+    }
+
+    const { date } = req.query;
+
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid date in YYYY-MM-DD format.",
+      });
+    }
+
+    const selectedDate = new Date(`${date}T12:00:00.000Z`);
+
+    if (
+      Number.isNaN(selectedDate.getTime()) ||
+      selectedDate.toISOString().slice(0, 10) !== date
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid appointment date.",
+      });
+    }
+
+    const days = [
+      "sunday",
+      "monday",
+      "tuesday",
+      "wednesday",
+      "thursday",
+      "friday",
+      "saturday",
+    ];
+
+    const dayOfWeek = days[selectedDate.getUTCDay()];
+
+    const availabilities = await LaboratoryAvailability.find({
+      dayOfWeek,
+      isActive: true,
+    })
+      .populate({
+        path: "laboratory",
+        match: {
+          isVerified: true,
+          isAcceptingOrders: true,
+        },
+        select: "laboratoryName phone email address",
+      })
+      .lean();
+
+    const availableSessions = [];
+
+    for (const availability of availabilities) {
+      if (!availability.laboratory) {
+        continue;
+      }
+
+      const tests = await LaboratoryTest.find({
+        laboratory: availability.laboratory._id,
+        isAvailable: true,
+      })
+        .select(
+          "testName description category price preparationInstructions sampleType estimatedTurnaround",
+        )
+        .sort({ testName: 1 })
+        .lean();
+
+      const slots = [];
+
+      for (const slot of availability.timeSlots) {
+        if (!slot.isAvailable) {
+          continue;
+        }
+
+        const bookedCount = await LaboratorySessionBooking.countDocuments({
+          availability: availability._id,
+          timeSlot: slot._id,
+          status: { $in: ["pending", "confirmed"] },
+          $expr: {
+            $eq: [
+              {
+                $dateToString: {
+                  format: "%Y-%m-%d",
+                  date: "$appointmentDate",
+                  timezone: "Africa/Nairobi",
+                },
+              },
+              date,
+            ],
+          },
+        });
+
+        const remainingCapacity = Math.max(slot.capacity - bookedCount, 0);
+
+        if (remainingCapacity === 0) {
+          continue;
+        }
+
+        slots.push({
+          _id: slot._id,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          capacity: slot.capacity,
+          bookedCount,
+          remainingCapacity,
+        });
+      }
+
+      if (slots.length === 0 || tests.length === 0) {
+        continue;
+      }
+
+      availableSessions.push({
+        availabilityId: availability._id,
+        laboratory: availability.laboratory,
+        date,
+        dayOfWeek: availability.dayOfWeek,
+        availabilityType: availability.availabilityType,
+        sessionName: availability.sessionName,
+        slots,
+        tests,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Available laboratory sessions retrieved successfully.",
+      date,
+      dayOfWeek,
+      total: availableSessions.length,
+      sessions: availableSessions,
+    });
+  } catch (error) {
+    console.error("Get available laboratory sessions error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve available laboratory sessions.",
     });
   }
 };

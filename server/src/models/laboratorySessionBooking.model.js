@@ -88,6 +88,12 @@ const laboratorySessionBookingSchema = new mongoose.Schema(
       maxlength: 500,
       default: "",
     },
+    rejectionReason: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+      default: "",
+    },
 
     confirmedAt: {
       type: Date,

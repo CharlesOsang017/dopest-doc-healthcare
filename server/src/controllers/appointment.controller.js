@@ -28,7 +28,7 @@ const getDayName = (date) => {
   return days[date.getUTCDay()];
 };
 
-const getNairobiAppointmentDateTime = (date, time) => {
+export const getNairobiAppointmentDateTime = (date, time) => {
   const [year, month, day] = date.split("-").map(Number);
   const [hours, minutes] = time.split(":").map(Number);
 
@@ -36,7 +36,7 @@ const getNairobiAppointmentDateTime = (date, time) => {
   return new Date(Date.UTC(year, month - 1, day, hours - 3, minutes));
 };
 
-const getNairobiCurrentDateTime = () => {
+export const getNairobiCurrentDateTime = () => {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Africa/Nairobi",
     year: "numeric",
