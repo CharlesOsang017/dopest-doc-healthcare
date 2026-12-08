@@ -18,6 +18,8 @@ import pharmacyOrderRoutes from "./routes/pharmacyOrder.route.js";
 import pharmacyPaymentRoutes from "./routes/pharmacyPayment.route.js";
 import laboratoryAvailabilityRoutes from "./routes/laboratoryAvailability.route.js";
 import laboratorySessionBookingRoutes from "./routes/laboratorySessionBooking.route.js";
+import conversationRoutes from "./routes/conversation.route.js";
+import messageRoutes from "./routes/message.route.js";
 
 const app = express();
 
@@ -53,4 +55,6 @@ app.use("/api/v1/pharmacy-orders", pharmacyOrderRoutes);
 app.use("/api/v1/pharmacy-payments", pharmacyPaymentRoutes);
 app.use("/api/v1/laboratory-availability", laboratoryAvailabilityRoutes);
 app.use("/api/v1/laboratory-session-bookings", laboratorySessionBookingRoutes);
+app.use("/api/v1/conversations", conversationRoutes);
+app.use("/api/v1/messages", messageRoutes);
 export default app;
