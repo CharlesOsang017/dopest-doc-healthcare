@@ -7,15 +7,14 @@ import connectToDB from "./config/db.js";
 import { socketAuth } from "./middleware/socketAuth.middleware.js";
 import Conversation from "./models/conversation.model.js";
 import Message from "./models/message.model.js";
+import Notification from "./models/notification.model.js";
 
 dotenv.config();
 
 const port = process.env.PORT || 8000;
 
-// Create the HTTP server.
 const httpServer = createServer(app);
 
-// Initialize Socket.IO.
 const io = new Server(httpServer, {
   cors: {
     origin: process.env.CLIENT_URL || "*",
@@ -24,14 +23,16 @@ const io = new Server(httpServer, {
   },
 });
 
-// Make Socket.IO accessible throughout the application.
 app.set("io", io);
 
-// Authenticate every Socket.IO connection.
 io.use(socketAuth);
 
 io.on("connection", (socket) => {
   console.log(`Socket connected: ${socket.id}`);
+
+  // Join the authenticated user's private room.
+  const userRoom = `user:${socket.user._id.toString()}`;
+  socket.join(userRoom);
 
   // Join an authorized conversation room.
   socket.on("conversation:join", async (conversationId, callback) => {
@@ -102,7 +103,6 @@ io.on("connection", (socket) => {
         });
       }
 
-      // Verify conversation membership.
       const conversation = await Conversation.findOne({
         _id: conversationId,
         $or: [{ patient: socket.user._id }, { doctor: socket.user._id }],
@@ -115,13 +115,11 @@ io.on("connection", (socket) => {
         });
       }
 
-      // Determine receiver from the conversation.
       const receiver =
         conversation.patient.toString() === socket.user._id.toString()
           ? conversation.doctor
           : conversation.patient;
 
-      // Save the message.
       const message = await Message.create({
         conversation: conversation._id,
         sender: socket.user._id,
@@ -129,19 +127,43 @@ io.on("connection", (socket) => {
         content: content.trim(),
       });
 
-      // Update conversation's latest message information.
       conversation.lastMessage = content.trim();
       conversation.lastMessageAt = message.createdAt;
 
       await conversation.save();
 
-      // Retrieve populated message details.
       const populatedMessage = await Message.findById(message._id)
         .populate("sender", "name role")
         .populate("receiver", "name role");
 
-      // Broadcast message to conversation participants.
+      // Broadcast the message to conversation participants.
       io.to(conversationId).emit("message:new", populatedMessage);
+
+      // Create a persistent notification in MongoDB.
+      try {
+        const notification = await Notification.create({
+          recipient: receiver,
+          sender: socket.user._id,
+          type: "new-message",
+          title: "New message",
+          message: "You have received a new message.",
+          relatedConversation: conversation._id,
+          relatedMessage: message._id,
+        });
+
+        // Notify the recipient through their private user room.
+        io.to(`user:${receiver.toString()}`).emit("notification:new-message", {
+          notificationId: notification._id,
+          type: notification.type,
+          title: notification.title,
+          conversationId: conversationId,
+          messageId: message._id,
+          sender: populatedMessage.sender,
+          createdAt: notification.createdAt,
+        });
+      } catch (notificationError) {
+        console.error("Notification creation error:", notificationError);
+      }
 
       return callback?.({
         success: true,
@@ -175,7 +197,6 @@ io.on("connection", (socket) => {
         });
       }
 
-      // Verify conversation membership.
       const conversation = await Conversation.findOne({
         _id: conversationId,
         $or: [{ patient: socket.user._id }, { doctor: socket.user._id }],
@@ -190,7 +211,6 @@ io.on("connection", (socket) => {
 
       const readAt = new Date();
 
-      // Update only unread messages addressed to the current user.
       const result = await Message.updateMany(
         {
           conversation: conversationId,
@@ -213,7 +233,6 @@ io.on("connection", (socket) => {
         messagesMarkedAsRead: result.modifiedCount,
       };
 
-      // Notify participants about the read receipt.
       io.to(conversationId).emit("messages:read", receipt);
 
       return callback?.(receipt);
@@ -232,7 +251,6 @@ io.on("connection", (socket) => {
   });
 });
 
-// Start the server.
 const startServer = async () => {
   try {
     await connectToDB();

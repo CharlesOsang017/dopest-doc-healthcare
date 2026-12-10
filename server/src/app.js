@@ -20,6 +20,7 @@ import laboratoryAvailabilityRoutes from "./routes/laboratoryAvailability.route.
 import laboratorySessionBookingRoutes from "./routes/laboratorySessionBooking.route.js";
 import conversationRoutes from "./routes/conversation.route.js";
 import messageRoutes from "./routes/message.route.js";
+import notificationRoutes from "./routes/notification.route.js";
 
 const app = express();
 
@@ -57,4 +58,5 @@ app.use("/api/v1/laboratory-availability", laboratoryAvailabilityRoutes);
 app.use("/api/v1/laboratory-session-bookings", laboratorySessionBookingRoutes);
 app.use("/api/v1/conversations", conversationRoutes);
 app.use("/api/v1/messages", messageRoutes);
+app.use("/api/v1/notifications", notificationRoutes);
 export default app;
