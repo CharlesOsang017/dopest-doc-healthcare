@@ -21,6 +21,7 @@ import laboratorySessionBookingRoutes from "./routes/laboratorySessionBooking.ro
 import conversationRoutes from "./routes/conversation.route.js";
 import messageRoutes from "./routes/message.route.js";
 import notificationRoutes from "./routes/notification.route.js";
+import callSessionRoutes from "./routes/callSession.route.js";
 
 const app = express();
 
@@ -59,4 +60,6 @@ app.use("/api/v1/laboratory-session-bookings", laboratorySessionBookingRoutes);
 app.use("/api/v1/conversations", conversationRoutes);
 app.use("/api/v1/messages", messageRoutes);
 app.use("/api/v1/notifications", notificationRoutes);
+app.use("/api/v1/call-sessions", callSessionRoutes);
+
 export default app;

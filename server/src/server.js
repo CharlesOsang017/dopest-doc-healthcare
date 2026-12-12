@@ -8,6 +8,7 @@ import { socketAuth } from "./middleware/socketAuth.middleware.js";
 import Conversation from "./models/conversation.model.js";
 import Message from "./models/message.model.js";
 import Notification from "./models/notification.model.js";
+import CallSession from "./models/callSession.model.js";
 
 dotenv.config();
 
@@ -151,12 +152,11 @@ io.on("connection", (socket) => {
           relatedMessage: message._id,
         });
 
-        // Notify the recipient through their private user room.
         io.to(`user:${receiver.toString()}`).emit("notification:new-message", {
           notificationId: notification._id,
           type: notification.type,
           title: notification.title,
-          conversationId: conversationId,
+          conversationId,
           messageId: message._id,
           sender: populatedMessage.sender,
           createdAt: notification.createdAt,
@@ -251,9 +251,96 @@ io.on("connection", (socket) => {
   });
 });
 
+// Automatically mark unanswered calls as missed.
+const checkMissedCalls = async () => {
+  try {
+    const timeout = Number(process.env.CALL_RING_TIMEOUT_MS) || 30000;
+    const cutoff = new Date(Date.now() - timeout);
+
+    const expiredCalls = await CallSession.find({
+      status: "ringing",
+      startedAt: { $lte: cutoff },
+    }).select("_id");
+
+    for (const expiredCall of expiredCalls) {
+      const missedCall = await CallSession.findOneAndUpdate(
+        {
+          _id: expiredCall._id,
+          status: "ringing",
+        },
+        {
+          $set: {
+            status: "missed",
+            endedAt: new Date(),
+            endReason: "missed",
+          },
+        },
+        { new: true },
+      )
+        .populate("patient", "name role")
+        .populate("doctor", "name role")
+        .populate("initiatedBy", "name role")
+        .populate("appointment");
+
+      if (!missedCall) continue;
+
+      const receiverId =
+        missedCall.patient._id.toString() ===
+        missedCall.initiatedBy._id.toString()
+          ? missedCall.doctor._id
+          : missedCall.patient._id;
+
+      // Create a persistent missed-call notification.
+      try {
+        const notification = await Notification.create({
+          recipient: receiverId,
+          sender: missedCall.initiatedBy._id,
+          type: "missed-call",
+          title: "Missed call",
+          message: `You missed an ${missedCall.callType} call.`,
+          relatedCall: missedCall._id,
+        });
+
+        io.to(`user:${receiverId.toString()}`).emit(
+          "notification:missed-call",
+          {
+            notificationId: notification._id,
+            type: notification.type,
+            title: notification.title,
+            message: notification.message,
+            callId: missedCall._id,
+            callType: missedCall.callType,
+            sender: missedCall.initiatedBy,
+            createdAt: notification.createdAt,
+          },
+        );
+      } catch (notificationError) {
+        console.error(
+          "Automatic missed-call notification error:",
+          notificationError,
+        );
+      }
+
+      // Notify the caller that the call was missed.
+      io.to(`user:${missedCall.initiatedBy._id.toString()}`).emit(
+        "call:missed",
+        missedCall,
+      );
+
+      console.log(`Call marked as missed: ${missedCall._id}`);
+    }
+  } catch (error) {
+    console.error("Automatic missed-call checker error:", error);
+  }
+};
+
 const startServer = async () => {
   try {
     await connectToDB();
+
+    await checkMissedCalls();
+
+    setInterval(checkMissedCalls, 5000);
 
     httpServer.listen(port, () => {
       console.log(`The server is running on port ${port}`);

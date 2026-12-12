@@ -15,7 +15,7 @@ const notificationSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ["new-message"],
+      enum: ["new-message", "incoming-call", "missed-call"],
       required: true,
     },
     title: {
@@ -38,6 +38,11 @@ const notificationSchema = new mongoose.Schema(
     relatedMessage: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Message",
+      default: null,
+    },
+    relatedCall: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "CallSession",
       default: null,
     },
     isRead: {
