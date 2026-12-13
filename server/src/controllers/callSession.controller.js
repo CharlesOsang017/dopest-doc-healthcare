@@ -782,8 +782,61 @@ export const getCallSessionStats = async (req, res) => {
         ? { doctor: req.user._id }
         : { patient: req.user._id };
 
+    const { startDate, endDate, period = "daily" } = req.query;
+
+    if (!["daily", "weekly"].includes(period)) {
+      return res.status(400).json({
+        success: false,
+        message: "Period must be either daily or weekly.",
+      });
+    }
+
+    const isValidDate = (date) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return false;
+      }
+
+      const parsedDate = new Date(`${date}T00:00:00.000Z`);
+
+      return (
+        !Number.isNaN(parsedDate.getTime()) &&
+        parsedDate.toISOString().slice(0, 10) === date
+      );
+    };
+
+    if (
+      (startDate && !isValidDate(startDate)) ||
+      (endDate && !isValidDate(endDate))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Dates must be valid and use YYYY-MM-DD format.",
+      });
+    }
+
+    if (startDate && endDate && startDate > endDate) {
+      return res.status(400).json({
+        success: false,
+        message: "Start date cannot be after end date.",
+      });
+    }
+
+    const statsFilter = { ...filter };
+
+    if (startDate || endDate) {
+      statsFilter.createdAt = {};
+
+      if (startDate) {
+        statsFilter.createdAt.$gte = new Date(`${startDate}T00:00:00.000Z`);
+      }
+
+      if (endDate) {
+        statsFilter.createdAt.$lte = new Date(`${endDate}T23:59:59.999Z`);
+      }
+    }
+
     const stats = await CallSession.aggregate([
-      { $match: filter },
+      { $match: statsFilter },
       {
         $group: {
           _id: null,
@@ -829,6 +882,104 @@ export const getCallSessionStats = async (req, res) => {
               $cond: [{ $eq: ["$endReason", "connection-failed"] }, 1, 0],
             },
           },
+
+          totalConnectionAttempts: {
+            $sum: { $ifNull: ["$quality.connectionAttempts", 0] },
+          },
+          totalDisconnections: {
+            $sum: { $ifNull: ["$quality.disconnections", 0] },
+          },
+          totalReconnections: {
+            $sum: { $ifNull: ["$quality.reconnections", 0] },
+          },
+
+          totalQualityIssues: {
+            $sum: {
+              $size: { $ifNull: ["$quality.qualityIssues", []] },
+            },
+          },
+
+          callsWithQualityIssues: {
+            $sum: {
+              $cond: [
+                {
+                  $gt: [
+                    {
+                      $size: {
+                        $ifNull: ["$quality.qualityIssues", []],
+                      },
+                    },
+                    0,
+                  ],
+                },
+                1,
+                0,
+              ],
+            },
+          },
+
+          excellentQualityCalls: {
+            $sum: {
+              $cond: [
+                { $eq: ["$quality.connectionQuality", "excellent"] },
+                1,
+                0,
+              ],
+            },
+          },
+          goodQualityCalls: {
+            $sum: {
+              $cond: [{ $eq: ["$quality.connectionQuality", "good"] }, 1, 0],
+            },
+          },
+          fairQualityCalls: {
+            $sum: {
+              $cond: [{ $eq: ["$quality.connectionQuality", "fair"] }, 1, 0],
+            },
+          },
+          poorQualityCalls: {
+            $sum: {
+              $cond: [{ $eq: ["$quality.connectionQuality", "poor"] }, 1, 0],
+            },
+          },
+
+          latencyTotal: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averageLatency", 0] }, 0] },
+                "$quality.averageLatency",
+                0,
+              ],
+            },
+          },
+          latencyCount: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averageLatency", 0] }, 0] },
+                1,
+                0,
+              ],
+            },
+          },
+
+          packetLossTotal: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averagePacketLoss", 0] }, 0] },
+                "$quality.averagePacketLoss",
+                0,
+              ],
+            },
+          },
+          packetLossCount: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averagePacketLoss", 0] }, 0] },
+                1,
+                0,
+              ],
+            },
+          },
         },
       },
       {
@@ -858,6 +1009,38 @@ export const getCallSessionStats = async (req, res) => {
           videoCalls: 1,
           totalDuration: 1,
           connectionFailedCalls: 1,
+
+          totalConnectionAttempts: 1,
+          totalDisconnections: 1,
+          totalReconnections: 1,
+          totalQualityIssues: 1,
+          callsWithQualityIssues: 1,
+
+          excellentQualityCalls: 1,
+          goodQualityCalls: 1,
+          fairQualityCalls: 1,
+          poorQualityCalls: 1,
+
+          averageLatency: {
+            $cond: [
+              { $gt: ["$latencyCount", 0] },
+              { $round: [{ $divide: ["$latencyTotal", "$latencyCount"] }, 2] },
+              0,
+            ],
+          },
+
+          averagePacketLoss: {
+            $cond: [
+              { $gt: ["$packetLossCount", 0] },
+              {
+                $round: [
+                  { $divide: ["$packetLossTotal", "$packetLossCount"] },
+                  2,
+                ],
+              },
+              0,
+            ],
+          },
 
           averageCallDuration: {
             $cond: [
@@ -926,6 +1109,157 @@ export const getCallSessionStats = async (req, res) => {
       },
     ]);
 
+    const qualityIssueBreakdown = await CallSession.aggregate([
+      { $match: statsFilter },
+      { $unwind: "$quality.qualityIssues" },
+      {
+        $group: {
+          _id: "$quality.qualityIssues.issueType",
+          count: { $sum: 1 },
+        },
+      },
+      {
+        $sort: { count: -1 },
+      },
+      {
+        $project: {
+          _id: 0,
+          issueType: "$_id",
+          count: 1,
+        },
+      },
+    ]);
+
+    const qualityTrends = await CallSession.aggregate([
+      { $match: statsFilter },
+      {
+        $group: {
+          _id: {
+            $dateTrunc: {
+              date: "$createdAt",
+              unit: period === "daily" ? "day" : "week",
+              timezone: "UTC",
+            },
+          },
+          totalCalls: { $sum: 1 },
+
+          totalDisconnections: {
+            $sum: { $ifNull: ["$quality.disconnections", 0] },
+          },
+          totalReconnections: {
+            $sum: { $ifNull: ["$quality.reconnections", 0] },
+          },
+
+          totalQualityIssues: {
+            $sum: {
+              $size: { $ifNull: ["$quality.qualityIssues", []] },
+            },
+          },
+
+          latencyTotal: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averageLatency", 0] }, 0] },
+                "$quality.averageLatency",
+                0,
+              ],
+            },
+          },
+          latencyCount: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averageLatency", 0] }, 0] },
+                1,
+                0,
+              ],
+            },
+          },
+
+          packetLossTotal: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averagePacketLoss", 0] }, 0] },
+                "$quality.averagePacketLoss",
+                0,
+              ],
+            },
+          },
+          packetLossCount: {
+            $sum: {
+              $cond: [
+                { $gt: [{ $ifNull: ["$quality.averagePacketLoss", 0] }, 0] },
+                1,
+                0,
+              ],
+            },
+          },
+
+          excellentQualityCalls: {
+            $sum: {
+              $cond: [
+                { $eq: ["$quality.connectionQuality", "excellent"] },
+                1,
+                0,
+              ],
+            },
+          },
+          goodQualityCalls: {
+            $sum: {
+              $cond: [{ $eq: ["$quality.connectionQuality", "good"] }, 1, 0],
+            },
+          },
+          fairQualityCalls: {
+            $sum: {
+              $cond: [{ $eq: ["$quality.connectionQuality", "fair"] }, 1, 0],
+            },
+          },
+          poorQualityCalls: {
+            $sum: {
+              $cond: [{ $eq: ["$quality.connectionQuality", "poor"] }, 1, 0],
+            },
+          },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          date: "$_id",
+          totalCalls: 1,
+          totalDisconnections: 1,
+          totalReconnections: 1,
+          totalQualityIssues: 1,
+          excellentQualityCalls: 1,
+          goodQualityCalls: 1,
+          fairQualityCalls: 1,
+          poorQualityCalls: 1,
+
+          averageLatency: {
+            $cond: [
+              { $gt: ["$latencyCount", 0] },
+              {
+                $round: [{ $divide: ["$latencyTotal", "$latencyCount"] }, 2],
+              },
+              0,
+            ],
+          },
+
+          averagePacketLoss: {
+            $cond: [
+              { $gt: ["$packetLossCount", 0] },
+              {
+                $round: [
+                  { $divide: ["$packetLossTotal", "$packetLossCount"] },
+                  2,
+                ],
+              },
+              0,
+            ],
+          },
+        },
+      },
+      { $sort: { date: 1 } },
+    ]);
+
     const defaultStats = {
       totalCalls: 0,
       initiatedCalls: 0,
@@ -943,18 +1277,228 @@ export const getCallSessionStats = async (req, res) => {
       completionRate: 0,
       missedCallRate: 0,
       rejectionRate: 0,
+
+      totalConnectionAttempts: 0,
+      totalDisconnections: 0,
+      totalReconnections: 0,
+      totalQualityIssues: 0,
+      callsWithQualityIssues: 0,
+      excellentQualityCalls: 0,
+      goodQualityCalls: 0,
+      fairQualityCalls: 0,
+      poorQualityCalls: 0,
+      averageLatency: 0,
+      averagePacketLoss: 0,
     };
 
     return res.status(200).json({
       success: true,
-      stats: stats[0] || defaultStats,
+      stats: {
+        ...(stats[0] || defaultStats),
+        qualityIssueBreakdown,
+        qualityTrends,
+      },
     });
   } catch (error) {
-    console.error("Get call statistics error:", error);
+    console.error("Get call session stats error:", error);
 
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve call statistics.",
+    });
+  }
+};
+
+export const reportCallQuality = async (req, res) => {
+  try {
+    const { callId } = req.params;
+    const {
+      event,
+      connectionQuality,
+      averageLatency,
+      averagePacketLoss,
+      issueType,
+      description,
+    } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(callId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid call ID.",
+      });
+    }
+
+    if (!["doctor", "patient"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors and patients can report call quality.",
+      });
+    }
+
+    const allowedEvents = [
+      "connection-attempt",
+      "disconnected",
+      "reconnected",
+      "connection-failed",
+      "metrics",
+      "issue",
+    ];
+
+    if (!allowedEvents.includes(event)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid call quality event.",
+      });
+    }
+
+    const allowedQualities = ["excellent", "good", "fair", "poor", "unknown"];
+
+    if (
+      connectionQuality !== undefined &&
+      !allowedQualities.includes(connectionQuality)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid connection quality value.",
+      });
+    }
+
+    if (
+      averageLatency !== undefined &&
+      (!Number.isFinite(averageLatency) || averageLatency < 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Average latency must be a non-negative number.",
+      });
+    }
+
+    if (
+      averagePacketLoss !== undefined &&
+      (!Number.isFinite(averagePacketLoss) ||
+        averagePacketLoss < 0 ||
+        averagePacketLoss > 100)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Average packet loss must be between 0 and 100.",
+      });
+    }
+
+    const allowedIssueTypes = [
+      "network-disconnected",
+      "network-reconnected",
+      "high-latency",
+      "high-packet-loss",
+      "poor-audio",
+      "poor-video",
+      "connection-failed",
+    ];
+
+    if (event === "issue" && !allowedIssueTypes.includes(issueType)) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid quality issue type is required.",
+      });
+    }
+
+    if (
+      description !== undefined &&
+      (typeof description !== "string" || description.length > 500)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Description must be a string of at most 500 characters.",
+      });
+    }
+
+    const callSession = await CallSession.findOne({
+      _id: callId,
+      $or: [{ patient: req.user._id }, { doctor: req.user._id }],
+    });
+
+    if (!callSession) {
+      return res.status(404).json({
+        success: false,
+        message: "Call session not found.",
+      });
+    }
+
+    if (!["ringing", "accepted"].includes(callSession.status)) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Call quality can only be reported while a call is ringing or accepted.",
+      });
+    }
+
+    if (!callSession.quality) {
+      callSession.quality = {};
+    }
+
+    if (event === "connection-attempt") {
+      callSession.quality.connectionAttempts =
+        (callSession.quality.connectionAttempts || 0) + 1;
+    }
+
+    let recordedIssueType = null;
+
+    if (event === "disconnected") {
+      callSession.quality.disconnections =
+        (callSession.quality.disconnections || 0) + 1;
+
+      recordedIssueType = "network-disconnected";
+    }
+
+    if (event === "reconnected") {
+      callSession.quality.reconnections =
+        (callSession.quality.reconnections || 0) + 1;
+
+      recordedIssueType = "network-reconnected";
+    }
+
+    if (event === "connection-failed") {
+      recordedIssueType = "connection-failed";
+    }
+
+    if (event === "issue") {
+      recordedIssueType = issueType;
+    }
+
+    if (connectionQuality !== undefined) {
+      callSession.quality.connectionQuality = connectionQuality;
+    }
+
+    if (averageLatency !== undefined) {
+      callSession.quality.averageLatency = averageLatency;
+    }
+
+    if (averagePacketLoss !== undefined) {
+      callSession.quality.averagePacketLoss = averagePacketLoss;
+    }
+
+    if (recordedIssueType) {
+      callSession.quality.qualityIssues.push({
+        issueType: recordedIssueType,
+        description: description || "",
+        reportedBy: req.user._id,
+        occurredAt: new Date(),
+      });
+    }
+
+    await callSession.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Call quality report recorded successfully.",
+      quality: callSession.quality,
+    });
+  } catch (error) {
+    console.error("Report call quality error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to record call quality report.",
     });
   }
 };

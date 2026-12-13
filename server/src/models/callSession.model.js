@@ -78,6 +78,72 @@ const callSessionSchema = new mongoose.Schema(
       ],
       default: null,
     },
+
+    quality: {
+      connectionAttempts: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+      disconnections: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+      reconnections: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+      connectionQuality: {
+        type: String,
+        enum: ["excellent", "good", "fair", "poor", "unknown"],
+        default: "unknown",
+      },
+      averageLatency: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+      averagePacketLoss: {
+        type: Number,
+        default: 0,
+        min: 0,
+        max: 100,
+      },
+      qualityIssues: [
+        {
+          issueType: {
+            type: String,
+            enum: [
+              "network-disconnected",
+              "network-reconnected",
+              "high-latency",
+              "high-packet-loss",
+              "poor-audio",
+              "poor-video",
+              "connection-failed",
+            ],
+            required: true,
+          },
+          description: {
+            type: String,
+            trim: true,
+            maxlength: 500,
+            default: "",
+          },
+          reportedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+            default: null,
+          },
+          occurredAt: {
+            type: Date,
+            default: Date.now,
+          },
+        },
+      ],
+    },
   },
   { timestamps: true },
 );
