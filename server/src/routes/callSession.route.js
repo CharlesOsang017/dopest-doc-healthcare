@@ -10,12 +10,14 @@ import {
   cancelCall,
   endCall,
   markCallAsMissed,
+  getCallSessionStats,
 } from "../controllers/callSession.controller.js";
 
 const router = express.Router();
 
 router.post("/initiate", protect, initiateCall);
 router.get("/my", protect, getMyCallSessions);
+router.get("/my/stats", protect, getCallSessionStats);
 router.patch("/:callId/reject", protect, rejectCall);
 router.patch("/:callId/accept", protect, acceptCall);
 router.patch("/:callId/cancel", protect, cancelCall);

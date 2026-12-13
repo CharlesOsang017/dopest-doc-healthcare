@@ -140,22 +140,149 @@ export const getMyCallSessions = async (req, res) => {
       });
     }
 
+    const {
+      status,
+      callType,
+      startDate,
+      endDate,
+      page = "1",
+      limit = "10",
+    } = req.query;
+
+    const pageNumber = Number(page);
+    const limitNumber = Number(limit);
+
+    if (
+      !Number.isInteger(pageNumber) ||
+      pageNumber < 1 ||
+      !Number.isInteger(limitNumber) ||
+      limitNumber < 1 ||
+      limitNumber > 100
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Page must be a positive integer and limit must be between 1 and 100.",
+      });
+    }
+
     const filter =
       req.user.role === "doctor"
         ? { doctor: req.user._id }
         : { patient: req.user._id };
 
-    const callSessions = await CallSession.find(filter)
-      .populate("patient", "name role")
-      .populate("doctor", "name role")
-      .populate("initiatedBy", "name role")
-      .populate("appointment")
-      .sort({ createdAt: -1 })
-      .lean();
+    const allowedStatuses = [
+      "initiated",
+      "ringing",
+      "accepted",
+      "rejected",
+      "missed",
+      "ended",
+      "cancelled",
+    ];
+
+    if (status) {
+      if (!allowedStatuses.includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid call status filter.",
+        });
+      }
+
+      filter.status = status;
+    }
+
+    if (callType) {
+      if (!["audio", "video"].includes(callType)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid call type filter.",
+        });
+      }
+
+      filter.callType = callType;
+    }
+
+    if (startDate || endDate) {
+      const dateFilter = {};
+
+      if (startDate) {
+        const start = new Date(`${startDate}T00:00:00.000Z`);
+
+        if (
+          !/^\d{4}-\d{2}-\d{2}$/.test(startDate) ||
+          Number.isNaN(start.getTime()) ||
+          start.toISOString().slice(0, 10) !== startDate
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid start date. Use YYYY-MM-DD.",
+          });
+        }
+
+        dateFilter.$gte = start;
+      }
+
+      if (endDate) {
+        const end = new Date(`${endDate}T23:59:59.999Z`);
+
+        if (
+          !/^\d{4}-\d{2}-\d{2}$/.test(endDate) ||
+          Number.isNaN(end.getTime()) ||
+          end.toISOString().slice(0, 10) !== endDate
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid end date. Use YYYY-MM-DD.",
+          });
+        }
+
+        dateFilter.$lte = end;
+      }
+
+      if (
+        dateFilter.$gte &&
+        dateFilter.$lte &&
+        dateFilter.$gte > dateFilter.$lte
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Start date cannot be after end date.",
+        });
+      }
+
+      filter.createdAt = dateFilter;
+    }
+
+    const skip = (pageNumber - 1) * limitNumber;
+
+    const [callSessions, total] = await Promise.all([
+      CallSession.find(filter)
+        .populate("patient", "name role")
+        .populate("doctor", "name role")
+        .populate("initiatedBy", "name role")
+        .populate("appointment")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNumber)
+        .lean(),
+
+      CallSession.countDocuments(filter),
+    ]);
+
+    const totalPages = Math.ceil(total / limitNumber);
 
     return res.status(200).json({
       success: true,
       count: callSessions.length,
+      pagination: {
+        page: pageNumber,
+        limit: limitNumber,
+        total,
+        totalPages,
+        hasNextPage: pageNumber < totalPages,
+        hasPreviousPage: pageNumber > 1 && total > 0,
+      },
       callSessions,
     });
   } catch (error) {
@@ -637,6 +764,197 @@ export const markCallAsMissed = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to mark call as missed.",
+    });
+  }
+};
+
+export const getCallSessionStats = async (req, res) => {
+  try {
+    if (!["doctor", "patient"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors and patients can access call statistics.",
+      });
+    }
+
+    const filter =
+      req.user.role === "doctor"
+        ? { doctor: req.user._id }
+        : { patient: req.user._id };
+
+    const stats = await CallSession.aggregate([
+      { $match: filter },
+      {
+        $group: {
+          _id: null,
+          totalCalls: { $sum: 1 },
+
+          initiatedCalls: {
+            $sum: { $cond: [{ $eq: ["$status", "initiated"] }, 1, 0] },
+          },
+          ringingCalls: {
+            $sum: { $cond: [{ $eq: ["$status", "ringing"] }, 1, 0] },
+          },
+          acceptedCalls: {
+            $sum: { $cond: [{ $eq: ["$status", "accepted"] }, 1, 0] },
+          },
+          completedCalls: {
+            $sum: { $cond: [{ $eq: ["$status", "ended"] }, 1, 0] },
+          },
+          missedCalls: {
+            $sum: { $cond: [{ $eq: ["$status", "missed"] }, 1, 0] },
+          },
+          rejectedCalls: {
+            $sum: { $cond: [{ $eq: ["$status", "rejected"] }, 1, 0] },
+          },
+          cancelledCalls: {
+            $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] },
+          },
+
+          audioCalls: {
+            $sum: { $cond: [{ $eq: ["$callType", "audio"] }, 1, 0] },
+          },
+          videoCalls: {
+            $sum: { $cond: [{ $eq: ["$callType", "video"] }, 1, 0] },
+          },
+
+          totalDuration: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "ended"] }, "$duration", 0],
+            },
+          },
+
+          connectionFailedCalls: {
+            $sum: {
+              $cond: [{ $eq: ["$endReason", "connection-failed"] }, 1, 0],
+            },
+          },
+        },
+      },
+      {
+        $addFields: {
+          finalCalls: {
+            $add: [
+              "$completedCalls",
+              "$missedCalls",
+              "$rejectedCalls",
+              "$cancelledCalls",
+            ],
+          },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          totalCalls: 1,
+          initiatedCalls: 1,
+          ringingCalls: 1,
+          acceptedCalls: 1,
+          completedCalls: 1,
+          missedCalls: 1,
+          rejectedCalls: 1,
+          cancelledCalls: 1,
+          audioCalls: 1,
+          videoCalls: 1,
+          totalDuration: 1,
+          connectionFailedCalls: 1,
+
+          averageCallDuration: {
+            $cond: [
+              { $gt: ["$completedCalls", 0] },
+              {
+                $round: [{ $divide: ["$totalDuration", "$completedCalls"] }, 2],
+              },
+              0,
+            ],
+          },
+
+          completionRate: {
+            $cond: [
+              { $gt: ["$finalCalls", 0] },
+              {
+                $round: [
+                  {
+                    $multiply: [
+                      { $divide: ["$completedCalls", "$finalCalls"] },
+                      100,
+                    ],
+                  },
+                  2,
+                ],
+              },
+              0,
+            ],
+          },
+
+          missedCallRate: {
+            $cond: [
+              { $gt: ["$finalCalls", 0] },
+              {
+                $round: [
+                  {
+                    $multiply: [
+                      { $divide: ["$missedCalls", "$finalCalls"] },
+                      100,
+                    ],
+                  },
+                  2,
+                ],
+              },
+              0,
+            ],
+          },
+
+          rejectionRate: {
+            $cond: [
+              { $gt: ["$finalCalls", 0] },
+              {
+                $round: [
+                  {
+                    $multiply: [
+                      { $divide: ["$rejectedCalls", "$finalCalls"] },
+                      100,
+                    ],
+                  },
+                  2,
+                ],
+              },
+              0,
+            ],
+          },
+        },
+      },
+    ]);
+
+    const defaultStats = {
+      totalCalls: 0,
+      initiatedCalls: 0,
+      ringingCalls: 0,
+      acceptedCalls: 0,
+      completedCalls: 0,
+      missedCalls: 0,
+      rejectedCalls: 0,
+      cancelledCalls: 0,
+      audioCalls: 0,
+      videoCalls: 0,
+      totalDuration: 0,
+      connectionFailedCalls: 0,
+      averageCallDuration: 0,
+      completionRate: 0,
+      missedCallRate: 0,
+      rejectionRate: 0,
+    };
+
+    return res.status(200).json({
+      success: true,
+      stats: stats[0] || defaultStats,
+    });
+  } catch (error) {
+    console.error("Get call statistics error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve call statistics.",
     });
   }
 };
