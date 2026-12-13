@@ -547,3 +547,67 @@ export const updateAvailabilitySchema = z.object({
 
   timeSlots: z.array(availabilityTimeSlotSchema).optional(),
 });
+
+export const emergencyAvailabilitySchema = z
+  .object({
+    isAvailable: z.boolean(),
+
+    serviceRadiusKm: z.number().min(1).max(500),
+
+    location: z
+      .object({
+        address: z.string().trim().max(500).optional().default(""),
+        city: z.string().trim().max(100).optional().default(""),
+        county: z.string().trim().max(100).optional().default(""),
+        country: z.string().trim().min(2).max(100).default("Kenya"),
+
+        coordinates: z
+          .object({
+            latitude: z.number().min(-90).max(90).nullable(),
+            longitude: z.number().min(-180).max(180).nullable(),
+          })
+          .strict(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const emergencyRequestSchema = z
+  .object({
+    emergencyType: z.enum([
+      "medical",
+      "accident",
+      "injury",
+      "breathing-difficulty",
+      "cardiac",
+      "other",
+    ]),
+
+    severity: z.enum(["low", "moderate", "high", "critical"]),
+
+    description: z.string().trim().min(5).max(2000),
+
+    symptoms: z
+      .array(z.string().trim().min(2).max(200))
+      .max(30)
+      .optional()
+      .default([]),
+
+    location: z
+      .object({
+        address: z.string().trim().min(3).max(500),
+        city: z.string().trim().max(100).optional().default(""),
+        county: z.string().trim().max(100).optional().default(""),
+        country: z.string().trim().min(2).max(100).default("Kenya"),
+
+        coordinates: z
+          .object({
+            latitude: z.number().min(-90).max(90).nullable().optional(),
+            longitude: z.number().min(-180).max(180).nullable().optional(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict(),
+  })
+  .strict();

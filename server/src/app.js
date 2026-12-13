@@ -22,6 +22,8 @@ import conversationRoutes from "./routes/conversation.route.js";
 import messageRoutes from "./routes/message.route.js";
 import notificationRoutes from "./routes/notification.route.js";
 import callSessionRoutes from "./routes/callSession.route.js";
+import emergencyAvailabilityRoutes from "./routes/emergencyAvailability.route.js";
+import emergencyRequestRoutes from "./routes/emergencyRequest.route.js";
 
 const app = express();
 
@@ -61,5 +63,7 @@ app.use("/api/v1/conversations", conversationRoutes);
 app.use("/api/v1/messages", messageRoutes);
 app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/call-sessions", callSessionRoutes);
+app.use("/api/v1/emergency-availability", emergencyAvailabilityRoutes);
+app.use("/api/v1/emergency-requests", emergencyRequestRoutes);
 
 export default app;
