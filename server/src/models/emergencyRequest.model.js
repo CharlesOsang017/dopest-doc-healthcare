@@ -15,6 +15,37 @@ const emergencyRequestSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    providerResponses: [
+      {
+        doctor: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true,
+        },
+        response: {
+          type: String,
+          enum: ["accepted", "rejected"],
+          required: true,
+        },
+        message: {
+          type: String,
+          trim: true,
+          maxlength: 1000,
+          default: "",
+        },
+        respondedAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
+
+    notifiedDoctors: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+      },
+    ],
 
     emergencyType: {
       type: String,
