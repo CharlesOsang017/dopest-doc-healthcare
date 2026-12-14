@@ -6,6 +6,7 @@ import {
   getAvailableEmergencyRequests,
   getEmergencyRequestById,
   getMyAssignedEmergencyRequests,
+  getMyEmergencyProviderResponses,
   getMyEmergencyRequests,
   getMyEmergencyRequestStats,
   rejectEmergencyRequest,
@@ -21,6 +22,7 @@ router.get("/my", protect, getMyEmergencyRequests);
 router.get("/available", protect, getAvailableEmergencyRequests);
 router.get("/my/assigned", protect, getMyAssignedEmergencyRequests);
 router.get("/my/stats", protect, getMyEmergencyRequestStats);
+router.get("/my/responses", protect, getMyEmergencyProviderResponses);
 router.patch("/:requestId/cancel", protect, cancelEmergencyRequest);
 router.patch("/:requestId/accept", protect, acceptEmergencyRequest);
 router.patch("/:requestId/start", protect, startEmergencyAssistance);

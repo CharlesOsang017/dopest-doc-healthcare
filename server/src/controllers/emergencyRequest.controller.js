@@ -7,6 +7,25 @@ import Notification from "../models/notification.model.js";
 import { emergencyRequestSchema } from "../schemas.js";
 import User from "../models/user.model.js";
 
+const calculateDistanceKm = (lat1, lon1, lat2, lon2) => {
+  const earthRadiusKm = 6371;
+
+  const toRadians = (degrees) => (degrees * Math.PI) / 180;
+
+  const latitudeDifference = toRadians(lat2 - lat1);
+  const longitudeDifference = toRadians(lon2 - lon1);
+
+  const a =
+    Math.sin(latitudeDifference / 2) ** 2 +
+    Math.cos(toRadians(lat1)) *
+      Math.cos(toRadians(lat2)) *
+      Math.sin(longitudeDifference / 2) ** 2;
+
+  const centralAngle = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+  return earthRadiusKm * centralAngle;
+};
+
 export const findEligibleEmergencyDoctors = async (location) => {
   const availableDoctors = await EmergencyAvailability.find({
     isAvailable: true,
@@ -23,37 +42,61 @@ export const findEligibleEmergencyDoctors = async (location) => {
     licenseVerificationStatus: "verified",
   }).select("user");
 
-  const verifiedDoctorIds = verifiedProfiles.map((profile) =>
-    profile.user.toString(),
+  const verifiedDoctorIds = new Set(
+    verifiedProfiles.map((profile) => profile.user.toString()),
   );
+
+  const patientCoordinates = location?.coordinates;
+
+  const hasPatientCoordinates =
+    typeof patientCoordinates?.latitude === "number" &&
+    typeof patientCoordinates?.longitude === "number";
 
   const eligibleDoctors = availableDoctors.filter((availability) => {
     const doctorId = availability.doctor.toString();
 
-    if (!verifiedDoctorIds.includes(doctorId)) {
+    if (!verifiedDoctorIds.has(doctorId)) {
       return false;
     }
 
     const doctorLocation = availability.location || {};
+    const doctorCoordinates = doctorLocation.coordinates;
 
-    const patientCounty = location.county?.trim().toLowerCase();
+    const hasDoctorCoordinates =
+      typeof doctorCoordinates?.latitude === "number" &&
+      typeof doctorCoordinates?.longitude === "number";
+
+    // Use GPS distance when both locations have coordinates.
+    if (hasPatientCoordinates && hasDoctorCoordinates) {
+      const distance = calculateDistanceKm(
+        patientCoordinates.latitude,
+        patientCoordinates.longitude,
+        doctorCoordinates.latitude,
+        doctorCoordinates.longitude,
+      );
+
+      return distance <= availability.serviceRadiusKm;
+    }
+
+    // Fall back to county matching.
+    const patientCounty = location?.county?.trim().toLowerCase();
     const doctorCounty = doctorLocation.county?.trim().toLowerCase();
 
-    const patientCity = location.city?.trim().toLowerCase();
-    const doctorCity = doctorLocation.city?.trim().toLowerCase();
-
-    // Match county first, then city when county information is unavailable.
     if (patientCounty && doctorCounty) {
       return patientCounty === doctorCounty;
     }
+
+    // Fall back to city matching.
+    const patientCity = location?.city?.trim().toLowerCase();
+    const doctorCity = doctorLocation.city?.trim().toLowerCase();
 
     if (patientCity && doctorCity) {
       return patientCity === doctorCity;
     }
 
-    // Without comparable location information, do not assume proximity.
     return false;
   });
+
   const activeDoctors = await User.find({
     _id: {
       $in: eligibleDoctors.map((item) => item.doctor),
@@ -338,6 +381,7 @@ export const getAvailableEmergencyRequests = async (req, res) => {
     const emergencyRequests = await EmergencyRequest.find({
       notifiedDoctors: req.user._id,
       status: "pending",
+      "providerResponses.doctor": { $ne: req.user._id },
     })
       .populate("patient", "name phone")
       .sort({ severity: -1, createdAt: -1 })
@@ -400,19 +444,30 @@ export const acceptEmergencyRequest = async (req, res) => {
       });
     }
 
+    const now = new Date();
+
     const emergencyRequest = await EmergencyRequest.findOneAndUpdate(
       {
         _id: requestId,
         notifiedDoctors: req.user._id,
         status: "pending",
         assignedDoctor: null,
+        "providerResponses.doctor": { $ne: req.user._id },
       },
       {
         $set: {
           assignedDoctor: req.user._id,
           status: "accepted",
-          acceptedAt: new Date(),
-          respondedAt: new Date(),
+          acceptedAt: now,
+          respondedAt: now,
+        },
+        $push: {
+          providerResponses: {
+            doctor: req.user._id,
+            response: "accepted",
+            message: "",
+            respondedAt: now,
+          },
         },
       },
       {
@@ -425,9 +480,10 @@ export const acceptEmergencyRequest = async (req, res) => {
       return res.status(409).json({
         success: false,
         message:
-          "This emergency request is no longer available for acceptance.",
+          "This emergency request is no longer available for acceptance, or you have already rejected it.",
       });
     }
+
     try {
       const notification = await Notification.create({
         recipient: emergencyRequest.patient,
@@ -862,6 +918,58 @@ export const rejectEmergencyRequest = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to reject emergency request.",
+    });
+  }
+};
+
+export const getMyEmergencyProviderResponses = async (req, res) => {
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors can access their emergency responses.",
+      });
+    }
+
+    const emergencyRequests = await EmergencyRequest.find({
+      "providerResponses.doctor": req.user._id,
+    })
+      .select(
+        "emergencyType severity description location status providerResponses createdAt",
+      )
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const responses = emergencyRequests.flatMap((request) =>
+      request.providerResponses
+        .filter(
+          (response) => response.doctor.toString() === req.user._id.toString(),
+        )
+        .map((response) => ({
+          emergencyRequestId: request._id,
+          emergencyType: request.emergencyType,
+          severity: request.severity,
+          description: request.description,
+          location: request.location,
+          requestStatus: request.status,
+          response: response.response,
+          message: response.message,
+          respondedAt: response.respondedAt,
+          createdAt: request.createdAt,
+        })),
+    );
+
+    return res.status(200).json({
+      success: true,
+      count: responses.length,
+      responses,
+    });
+  } catch (error) {
+    console.error("Get emergency provider responses error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve emergency provider responses.",
     });
   }
 };
