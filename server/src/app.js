@@ -24,6 +24,8 @@ import notificationRoutes from "./routes/notification.route.js";
 import callSessionRoutes from "./routes/callSession.route.js";
 import emergencyAvailabilityRoutes from "./routes/emergencyAvailability.route.js";
 import emergencyRequestRoutes from "./routes/emergencyRequest.route.js";
+import homeCareServiceRoutes from "./routes/homeCareService.route.js";
+import homeCareBookingRoutes from "./routes/homeCareBooking.route.js";
 
 const app = express();
 
@@ -65,5 +67,6 @@ app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/call-sessions", callSessionRoutes);
 app.use("/api/v1/emergency-availability", emergencyAvailabilityRoutes);
 app.use("/api/v1/emergency-requests", emergencyRequestRoutes);
-
+app.use("/api/v1/home-care-services", homeCareServiceRoutes);
+app.use("/api/v1/home-care-bookings", homeCareBookingRoutes);
 export default app;

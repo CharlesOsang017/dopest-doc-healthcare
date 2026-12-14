@@ -611,3 +611,40 @@ export const emergencyRequestSchema = z
       .strict(),
   })
   .strict();
+
+export const homeCareServiceSchema = z
+  .object({
+    name: z.string().trim().min(3).max(150),
+    category: z.enum([
+      "nursing",
+      "doctor-consultation",
+      "physiotherapy",
+      "elderly-care",
+      "wound-care",
+      "laboratory",
+      "other",
+    ]),
+    description: z.string().trim().min(5).max(2000),
+    price: z.number().min(0),
+    currency: z
+      .string()
+      .trim()
+      .length(3)
+      .toUpperCase()
+      .optional()
+      .default("KES"),
+    serviceRadiusKm: z.number().min(1).max(500).optional().default(20),
+    isActive: z.boolean().optional().default(true),
+  })
+  .strict();
+
+export const homeCareBookingSchema = z
+  .object({
+    serviceId: z.string().regex(/^[0-9a-fA-F]{24}$/),
+    appointmentDate: z.coerce.date(),
+    address: z.string().trim().min(3).max(500),
+    city: z.string().trim().max(100).optional().default(""),
+    county: z.string().trim().max(100).optional().default(""),
+    patientNotes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict();

@@ -21,6 +21,7 @@ const notificationSchema = new mongoose.Schema(
         "missed-call",
         "emergency-request",
         "emergency-update",
+        "home-care-update",
       ],
       required: true,
     },
@@ -54,6 +55,11 @@ const notificationSchema = new mongoose.Schema(
     relatedEmergencyRequest: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "EmergencyRequest",
+      default: null,
+    },
+    relatedHomeCareBooking: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "HomeCareBooking",
       default: null,
     },
     isRead: {
