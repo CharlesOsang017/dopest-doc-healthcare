@@ -675,3 +675,17 @@ export const medicalBlogCommentSchema = z
     content: z.string().trim().min(2).max(2000),
   })
   .strict();
+
+export const medicalBlogReportSchema = z
+  .object({
+    reason: z.enum([
+      "misinformation",
+      "harmful-content",
+      "spam",
+      "plagiarism",
+      "inappropriate-content",
+      "other",
+    ]),
+    description: z.string().trim().max(1000).optional().default(""),
+  })
+  .strict();
