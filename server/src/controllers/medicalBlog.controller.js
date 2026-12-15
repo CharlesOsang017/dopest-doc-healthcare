@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import MedicalBlog from "../models/medicalBlog.model.js";
 import { medicalBlogSchema } from "../schemas.js";
+import { sanitizeMedicalBlogContent } from "../utils/sanitizeText.js";
 
 const generateSlug = (title) =>
   title
@@ -40,6 +41,7 @@ export const createMedicalBlog = async (req, res) => {
 
     const blog = await MedicalBlog.create({
       ...data,
+      content: sanitizeMedicalBlogContent(data.content),
       slug,
       author: req.user._id,
       publishedAt: data.status === "published" ? new Date() : null,
@@ -66,7 +68,10 @@ export const getPublishedMedicalBlogs = async (req, res) => {
     const pageNumber = Math.max(1, Number(page) || 1);
     const limitNumber = Math.min(50, Math.max(1, Number(limit) || 10));
 
-    const filter = { status: "published" };
+    const filter = {
+      status: "published",
+      moderationStatus: "approved",
+    };
 
     if (category) filter.category = category;
 
@@ -104,6 +109,7 @@ export const getMedicalBlogBySlug = async (req, res) => {
     const blog = await MedicalBlog.findOne({
       slug: req.params.slug,
       status: "published",
+      moderationStatus: "approved",
     }).populate("author", "name");
 
     if (!blog) {
@@ -199,7 +205,10 @@ export const updateMedicalBlog = async (req, res) => {
     const data = validation.data;
     const wasPublished = blog.status === "published";
 
-    Object.assign(blog, data);
+    Object.assign(blog, {
+      ...data,
+      content: sanitizeMedicalBlogContentA(data.content),
+    });
 
     if (data.status === "published" && !wasPublished) {
       blog.publishedAt = new Date();
@@ -220,6 +229,105 @@ export const updateMedicalBlog = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to update medical blog.",
+      error: error.message,
+    });
+  }
+};
+
+export const getPendingMedicalBlogs = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can access pending articles.",
+      });
+    }
+
+    const blogs = await MedicalBlog.find({
+      moderationStatus: "pending",
+    })
+      .populate("author", "name email")
+      .sort({ createdAt: 1 });
+
+    return res.status(200).json({
+      success: true,
+      count: blogs.length,
+      blogs,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve pending articles.",
+      error: error.message,
+    });
+  }
+};
+
+export const moderateMedicalBlog = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can moderate articles.",
+      });
+    }
+
+    const { status, moderationNotes = "" } = req.body;
+
+    if (!["approved", "rejected"].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Status must be approved or rejected.",
+      });
+    }
+
+    if (typeof moderationNotes !== "string" || moderationNotes.length > 1000) {
+      return res.status(400).json({
+        success: false,
+        message: "Moderation notes must not exceed 1000 characters.",
+      });
+    }
+
+    const blog = await MedicalBlog.findById(req.params.blogId);
+
+    if (!blog) {
+      return res.status(404).json({
+        success: false,
+        message: "Medical blog not found.",
+      });
+    }
+
+    if (blog.moderationStatus !== "pending") {
+      return res.status(400).json({
+        success: false,
+        message: "This article has already been moderated.",
+      });
+    }
+
+    blog.moderationStatus = status;
+    blog.moderatedBy = req.user._id;
+    blog.moderatedAt = new Date();
+    blog.moderationNotes = moderationNotes;
+
+    if (
+      status === "approved" &&
+      blog.status === "published" &&
+      !blog.publishedAt
+    ) {
+      blog.publishedAt = new Date();
+    }
+
+    await blog.save();
+
+    return res.status(200).json({
+      success: true,
+      message: `Medical blog ${status} successfully.`,
+      blog,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to moderate medical blog.",
       error: error.message,
     });
   }

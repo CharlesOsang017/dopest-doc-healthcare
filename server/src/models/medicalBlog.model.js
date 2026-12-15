@@ -60,6 +60,27 @@ const medicalBlogSchema = new mongoose.Schema(
       default: "draft",
       index: true,
     },
+    moderationStatus: {
+      type: String,
+      enum: ["pending", "approved", "rejected"],
+      default: "pending",
+      index: true,
+    },
+    moderatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    moderatedAt: {
+      type: Date,
+      default: null,
+    },
+    moderationNotes: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+      default: "",
+    },
     publishedAt: {
       type: Date,
       default: null,

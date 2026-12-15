@@ -5,6 +5,8 @@ import {
   getMedicalBlogBySlug,
   getMyMedicalBlogs,
   updateMedicalBlog,
+  getPendingMedicalBlogs,
+  moderateMedicalBlog,
 } from "../controllers/medicalBlog.controller.js";
 import { protect } from "../middleware/auth.middleware.js";
 
@@ -17,6 +19,8 @@ router.get("/slug/:slug", getMedicalBlogBySlug);
 // Protected routes
 router.post("/", protect, createMedicalBlog);
 router.get("/my", protect, getMyMedicalBlogs);
+router.get("/admin/pending", protect, getPendingMedicalBlogs);
+router.patch("/:blogId/moderate", protect, moderateMedicalBlog);
 router.patch("/:blogId", protect, updateMedicalBlog);
 
 export default router;

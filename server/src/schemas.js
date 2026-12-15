@@ -669,3 +669,9 @@ export const medicalBlogSchema = z
     status: z.enum(["draft", "published"]).optional().default("draft"),
   })
   .strict();
+
+export const medicalBlogCommentSchema = z
+  .object({
+    content: z.string().trim().min(2).max(2000),
+  })
+  .strict();
