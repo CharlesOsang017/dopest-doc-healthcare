@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import MedicalBlog from "../models/medicalBlog.model.js";
 import { medicalBlogSchema } from "../schemas.js";
 import { sanitizeMedicalBlogContent } from "../utils/sanitizeText.js";
+import uploadToCloudinary from "../utils/uploadToCloudinary.js";
 
 const generateSlug = (title) =>
   title
@@ -207,7 +208,7 @@ export const updateMedicalBlog = async (req, res) => {
 
     Object.assign(blog, {
       ...data,
-      content: sanitizeMedicalBlogContentA(data.content),
+      content: sanitizeMedicalBlogContent(data.content),
     });
 
     if (data.status === "published" && !wasPublished) {
@@ -329,6 +330,46 @@ export const moderateMedicalBlog = async (req, res) => {
       success: false,
       message: "Failed to moderate medical blog.",
       error: error.message,
+    });
+  }
+};
+
+export const uploadMedicalBlogImage = async (req, res) => {
+  try {
+    if (!["doctor", "admin"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Only doctors and administrators can upload medical blog images.",
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide an image to upload.",
+      });
+    }
+
+    const result = await uploadToCloudinary(
+      req.file.buffer,
+      "dopest-doc/medical-blogs",
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: "Medical blog image uploaded successfully.",
+      image: {
+        url: result.secure_url,
+        publicId: result.public_id,
+      },
+    });
+  } catch (error) {
+    console.error("Upload medical blog image error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to upload medical blog image.",
     });
   }
 };
