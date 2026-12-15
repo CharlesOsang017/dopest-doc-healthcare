@@ -1,0 +1,226 @@
+import mongoose from "mongoose";
+import MedicalBlog from "../models/medicalBlog.model.js";
+import { medicalBlogSchema } from "../schemas.js";
+
+const generateSlug = (title) =>
+  title
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+export const createMedicalBlog = async (req, res) => {
+  try {
+    if (!["doctor", "admin"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors and administrators can create medical blogs.",
+      });
+    }
+
+    const validation = medicalBlogSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Validation failed.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const data = validation.data;
+    const baseSlug = generateSlug(data.title);
+    let slug = baseSlug;
+    let counter = 1;
+
+    while (await MedicalBlog.exists({ slug })) {
+      slug = `${baseSlug}-${counter}`;
+      counter += 1;
+    }
+
+    const blog = await MedicalBlog.create({
+      ...data,
+      slug,
+      author: req.user._id,
+      publishedAt: data.status === "published" ? new Date() : null,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Medical blog created successfully.",
+      blog,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to create medical blog.",
+      error: error.message,
+    });
+  }
+};
+
+export const getPublishedMedicalBlogs = async (req, res) => {
+  try {
+    const { category, search, page = 1, limit = 10 } = req.query;
+
+    const pageNumber = Math.max(1, Number(page) || 1);
+    const limitNumber = Math.min(50, Math.max(1, Number(limit) || 10));
+
+    const filter = { status: "published" };
+
+    if (category) filter.category = category;
+
+    if (search) {
+      filter.$text = { $search: search };
+    }
+
+    const [blogs, total] = await Promise.all([
+      MedicalBlog.find(filter)
+        .populate("author", "name")
+        .sort({ publishedAt: -1 })
+        .skip((pageNumber - 1) * limitNumber)
+        .limit(limitNumber),
+      MedicalBlog.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      total,
+      page: pageNumber,
+      pages: Math.ceil(total / limitNumber),
+      blogs,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve medical blogs.",
+      error: error.message,
+    });
+  }
+};
+
+export const getMedicalBlogBySlug = async (req, res) => {
+  try {
+    const blog = await MedicalBlog.findOne({
+      slug: req.params.slug,
+      status: "published",
+    }).populate("author", "name");
+
+    if (!blog) {
+      return res.status(404).json({
+        success: false,
+        message: "Medical blog not found.",
+      });
+    }
+
+    await MedicalBlog.updateOne({ _id: blog._id }, { $inc: { views: 1 } });
+
+    blog.views += 1;
+
+    return res.status(200).json({
+      success: true,
+      blog,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve medical blog.",
+      error: error.message,
+    });
+  }
+};
+
+export const getMyMedicalBlogs = async (req, res) => {
+  try {
+    if (!["doctor", "admin"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors and administrators can access this resource.",
+      });
+    }
+
+    const blogs = await MedicalBlog.find({ author: req.user._id }).sort({
+      updatedAt: -1,
+    });
+
+    return res.status(200).json({
+      success: true,
+      count: blogs.length,
+      blogs,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve your medical blogs.",
+      error: error.message,
+    });
+  }
+};
+
+export const updateMedicalBlog = async (req, res) => {
+  try {
+    if (!["doctor", "admin"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors and administrators can update medical blogs.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.blogId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid blog ID.",
+      });
+    }
+
+    const validation = medicalBlogSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Validation failed.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const blog = await MedicalBlog.findOne({
+      _id: req.params.blogId,
+      author: req.user._id,
+    });
+
+    if (!blog) {
+      return res.status(404).json({
+        success: false,
+        message:
+          "Medical blog not found or you are not authorized to update it.",
+      });
+    }
+
+    const data = validation.data;
+    const wasPublished = blog.status === "published";
+
+    Object.assign(blog, data);
+
+    if (data.status === "published" && !wasPublished) {
+      blog.publishedAt = new Date();
+    }
+
+    if (data.status !== "published") {
+      blog.publishedAt = null;
+    }
+
+    await blog.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Medical blog updated successfully.",
+      blog,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update medical blog.",
+      error: error.message,
+    });
+  }
+};

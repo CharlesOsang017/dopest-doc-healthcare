@@ -648,3 +648,24 @@ export const homeCareBookingSchema = z
     patientNotes: z.string().trim().max(2000).optional().default(""),
   })
   .strict();
+
+export const medicalBlogSchema = z
+  .object({
+    title: z.string().trim().min(5).max(200),
+    excerpt: z.string().trim().min(10).max(500),
+    content: z.string().trim().min(50),
+    category: z.enum([
+      "general-health",
+      "nutrition",
+      "mental-health",
+      "fitness",
+      "diseases",
+      "medication",
+      "prevention",
+      "other",
+    ]),
+    tags: z.array(z.string().trim().min(2).max(30)).optional().default([]),
+    coverImage: z.string().trim().optional().default(""),
+    status: z.enum(["draft", "published"]).optional().default("draft"),
+  })
+  .strict();
