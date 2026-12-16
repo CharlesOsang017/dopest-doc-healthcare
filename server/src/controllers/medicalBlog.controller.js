@@ -3,6 +3,9 @@ import MedicalBlog from "../models/medicalBlog.model.js";
 import { medicalBlogSchema } from "../schemas.js";
 import { sanitizeMedicalBlogContent } from "../utils/sanitizeText.js";
 import uploadToCloudinary from "../utils/uploadToCloudinary.js";
+import MedicalBlogComment from "../models/medicalBlogComment.model.js";
+import MedicalBlogEngagement from "../models/medicalBlogEngagement.model.js";
+import MedicalBlogReport from "../models/medicalBlogReport.model.js";
 
 const generateSlug = (title) =>
   title
@@ -370,6 +373,119 @@ export const uploadMedicalBlogImage = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to upload medical blog image.",
+    });
+  }
+};
+
+export const getMedicalBlogAnalytics = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can view medical blog analytics.",
+      });
+    }
+
+    const publishedFilter = {
+      status: "published",
+      moderationStatus: "approved",
+    };
+
+    const [
+      totalArticles,
+      totalViews,
+      totalLikes,
+      totalBookmarks,
+      totalComments,
+      pendingReports,
+      mostViewedArticles,
+      mostLikedArticles,
+      articlesByCategory,
+    ] = await Promise.all([
+      MedicalBlog.countDocuments(publishedFilter),
+
+      MedicalBlog.aggregate([
+        { $match: publishedFilter },
+        { $group: { _id: null, total: { $sum: "$views" } } },
+      ]),
+
+      MedicalBlogEngagement.countDocuments({ type: "like" }),
+
+      MedicalBlogEngagement.countDocuments({ type: "bookmark" }),
+
+      MedicalBlogComment.countDocuments({ status: "approved" }),
+
+      MedicalBlogReport.countDocuments({ status: "pending" }),
+
+      MedicalBlog.find(publishedFilter)
+        .select("title slug category views publishedAt")
+        .sort({ views: -1 })
+        .limit(5),
+
+      MedicalBlogEngagement.aggregate([
+        { $match: { type: "like" } },
+        { $group: { _id: "$blog", likes: { $sum: 1 } } },
+        { $sort: { likes: -1 } },
+        { $limit: 5 },
+        {
+          $lookup: {
+            from: "medicalblogs",
+            localField: "_id",
+            foreignField: "_id",
+            as: "article",
+          },
+        },
+        { $unwind: "$article" },
+        {
+          $match: {
+            "article.status": "published",
+            "article.moderationStatus": "approved",
+          },
+        },
+        {
+          $project: {
+            _id: "$article._id",
+            title: "$article.title",
+            slug: "$article.slug",
+            category: "$article.category",
+            likes: 1,
+          },
+        },
+      ]),
+
+      MedicalBlog.aggregate([
+        { $match: publishedFilter },
+        {
+          $group: {
+            _id: "$category",
+            articles: { $sum: 1 },
+            views: { $sum: "$views" },
+          },
+        },
+        { $sort: { articles: -1 } },
+      ]),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      analytics: {
+        totalArticles,
+        totalViews: totalViews[0]?.total || 0,
+        totalLikes,
+        totalBookmarks,
+        totalComments,
+        pendingReports,
+        mostViewedArticles,
+        mostLikedArticles,
+        articlesByCategory,
+      },
+    });
+  } catch (error) {
+    console.error("Medical blog analytics error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve medical blog analytics.",
     });
   }
 };

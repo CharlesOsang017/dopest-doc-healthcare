@@ -689,3 +689,20 @@ export const medicalBlogReportSchema = z
     description: z.string().trim().max(1000).optional().default(""),
   })
   .strict();
+
+export const insuranceProviderSchema = z
+  .object({
+    name: z.string().trim().min(2).max(150),
+    description: z.string().trim().max(1000).optional().default(""),
+    logo: z.string().trim().optional().default(""),
+    website: z.string().trim().url().optional().or(z.literal("")),
+    contactEmail: z.string().trim().email().optional().or(z.literal("")),
+    contactPhone: z.string().trim().optional().default(""),
+    address: z.string().trim().optional().default(""),
+    supportedCountries: z
+      .array(z.string().trim().min(2))
+      .optional()
+      .default(["Kenya"]),
+    isActive: z.boolean().optional().default(true),
+  })
+  .strict();

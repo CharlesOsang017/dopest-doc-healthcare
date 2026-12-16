@@ -7,6 +7,7 @@ import {
   updateMedicalBlog,
   getPendingMedicalBlogs,
   moderateMedicalBlog,
+  getMedicalBlogAnalytics,
 } from "../controllers/medicalBlog.controller.js";
 import { protect } from "../middleware/auth.middleware.js";
 import upload from "../middleware/upload.middleware.js";
@@ -28,7 +29,7 @@ router.post(
   upload.single("image"),
   uploadMedicalBlogImage,
 );
+router.get("/admin/analytics", protect, getMedicalBlogAnalytics);
 router.patch("/:blogId/moderate", protect, moderateMedicalBlog);
 router.patch("/:blogId", protect, updateMedicalBlog);
-
 export default router;
