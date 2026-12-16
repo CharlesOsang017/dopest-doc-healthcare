@@ -706,3 +706,20 @@ export const insuranceProviderSchema = z
     isActive: z.boolean().optional().default(true),
   })
   .strict();
+
+export const insurancePlanSchema = z
+  .object({
+    provider: z.string().regex(/^[0-9a-fA-F]{24}$/),
+    name: z.string().trim().min(2).max(150),
+    description: z.string().trim().max(2000).optional().default(""),
+    planType: z.enum(["individual", "family", "corporate", "senior"]),
+    premiumAmount: z.coerce.number().min(0),
+    premiumFrequency: z.enum(["monthly", "quarterly", "annually"]),
+    currency: z.string().trim().length(3).optional().default("KES"),
+    coverageLimit: z.coerce.number().min(0),
+    benefits: z.array(z.string().trim().min(1)).optional().default([]),
+    exclusions: z.array(z.string().trim().min(1)).optional().default([]),
+    waitingPeriodDays: z.coerce.number().int().min(0).optional().default(0),
+    isActive: z.boolean().optional().default(true),
+  })
+  .strict();

@@ -31,6 +31,7 @@ import medicalBlogCommentRoutes from "./routes/medicalBlogComment.route.js";
 import medicalBlogEngagementRoutes from "./routes/medicalBlogEngagement.route.js";
 import medicalBlogReportRoutes from "./routes/medicalBlogReport.route.js";
 import insuranceProviderRoutes from "./routes/insuranceProvider.route.js";
+import insurancePlanRoutes from "./routes/insurancePlan.route.js";
 
 const app = express();
 
@@ -79,5 +80,6 @@ app.use("/api/v1/medical-blog-comments", medicalBlogCommentRoutes);
 app.use("/api/v1/medical-blog-engagement", medicalBlogEngagementRoutes);
 app.use("/api/v1/medical-blog-reports", medicalBlogReportRoutes);
 app.use("/api/v1/insurance-providers", insuranceProviderRoutes);
+app.use("/api/v1/insurance-plans", insurancePlanRoutes);
 
 export default app;
