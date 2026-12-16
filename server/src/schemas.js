@@ -723,3 +723,38 @@ export const insurancePlanSchema = z
     isActive: z.boolean().optional().default(true),
   })
   .strict();
+
+export const patientInsurancePolicySchema = z
+  .object({
+    provider: z.string().regex(/^[0-9a-fA-F]{24}$/),
+    plan: z.string().regex(/^[0-9a-fA-F]{24}$/),
+    policyNumber: z.string().trim().min(2).max(100),
+    principalMemberName: z.string().trim().min(2).max(150),
+    principalMemberNumber: z.string().trim().max(100).optional().default(""),
+    relationshipToPrincipal: z
+      .enum(["self", "spouse", "child", "dependent", "other"])
+      .optional()
+      .default("self"),
+    startDate: z.coerce.date(),
+    endDate: z.coerce.date(),
+    notes: z.string().trim().max(1000).optional().default(""),
+  })
+  .strict()
+  .refine((data) => data.endDate > data.startDate, {
+    message: "Policy end date must be after the start date.",
+    path: ["endDate"],
+  });
+
+export const updatePatientInsurancePolicySchema = z
+  .object({
+    policyNumber: z.string().trim().min(2).max(100).optional(),
+    principalMemberName: z.string().trim().min(2).max(150).optional(),
+    principalMemberNumber: z.string().trim().max(100).optional(),
+    relationshipToPrincipal: z
+      .enum(["self", "spouse", "child", "dependent", "other"])
+      .optional(),
+    startDate: z.coerce.date().optional(),
+    endDate: z.coerce.date().optional(),
+    notes: z.string().trim().max(1000).optional(),
+  })
+  .strict();

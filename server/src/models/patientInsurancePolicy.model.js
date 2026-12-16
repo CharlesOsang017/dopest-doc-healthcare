@@ -1,0 +1,81 @@
+import mongoose from "mongoose";
+
+const patientInsurancePolicySchema = new mongoose.Schema(
+  {
+    patient: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true,
+    },
+    provider: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "InsuranceProvider",
+      required: true,
+    },
+    plan: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "InsurancePlan",
+      required: true,
+    },
+    policyNumber: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    principalMemberName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    principalMemberNumber: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    relationshipToPrincipal: {
+      type: String,
+      enum: ["self", "spouse", "child", "dependent", "other"],
+      default: "self",
+    },
+    startDate: {
+      type: Date,
+      required: true,
+    },
+    endDate: {
+      type: Date,
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: ["pending", "active", "expired", "cancelled"],
+      default: "pending",
+      index: true,
+    },
+    notes: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+      default: "",
+    },
+  },
+  { timestamps: true },
+);
+
+patientInsurancePolicySchema.index(
+  { patient: 1, policyNumber: 1 },
+  { unique: true },
+);
+
+patientInsurancePolicySchema.index({
+  patient: 1,
+  status: 1,
+  endDate: 1,
+});
+
+const PatientInsurancePolicy = mongoose.model(
+  "PatientInsurancePolicy",
+  patientInsurancePolicySchema,
+);
+
+export default PatientInsurancePolicy;
