@@ -8,6 +8,38 @@ import {
   updatePatientInsurancePolicySchema,
 } from "../schemas.js";
 import uploadInsuranceDocumentToCloudinary from "../utils/uploadInsuranceDocumentToCloudinary.js";
+import Notification from "../models/notification.model.js";
+
+const sendInsurancePolicyNotification = async ({
+  req,
+  recipient,
+  sender = null,
+  title,
+  message,
+  policyId,
+}) => {
+  try {
+    const notification = await Notification.create({
+      recipient,
+      sender,
+      type: "insurance-policy-update",
+      title,
+      message,
+      relatedInsurancePolicy: policyId,
+    });
+
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(`user:${recipient}`).emit(
+        "notification:insurance-policy-update",
+        notification,
+      );
+    }
+  } catch (error) {
+    console.error("Insurance policy notification error:", error);
+  }
+};
 
 export const createPatientInsurancePolicy = async (req, res) => {
   try {
@@ -348,6 +380,15 @@ export const cancelPatientInsurancePolicy = async (req, res) => {
     policy.status = "cancelled";
     await policy.save();
 
+    await sendInsurancePolicyNotification({
+      req,
+      recipient: policy.patient,
+      sender: req.user._id,
+      title: "Insurance policy cancelled",
+      message: `Your insurance policy ${policy.policyNumber} has been cancelled successfully.`,
+      policyId: policy._id,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Insurance policy cancelled successfully.",
@@ -413,6 +454,21 @@ export const reviewPatientInsurancePolicy = async (req, res) => {
     policy.reviewNotes = reviewNotes;
 
     await policy.save();
+
+    await sendInsurancePolicyNotification({
+      req,
+      recipient: policy.patient,
+      sender: req.user._id,
+      title:
+        decision === "approve"
+          ? "Insurance policy approved"
+          : "Insurance policy rejected",
+      message:
+        decision === "approve"
+          ? `Your insurance policy ${policy.policyNumber} has been approved.`
+          : `Your insurance policy ${policy.policyNumber} has been rejected. Please review the administrator's notes.`,
+      policyId: policy._id,
+    });
 
     return res.status(200).json({
       success: true,

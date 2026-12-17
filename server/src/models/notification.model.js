@@ -22,6 +22,7 @@ const notificationSchema = new mongoose.Schema(
         "emergency-request",
         "emergency-update",
         "home-care-update",
+        "insurance-policy-update",
       ],
       required: true,
     },
@@ -60,6 +61,11 @@ const notificationSchema = new mongoose.Schema(
     relatedHomeCareBooking: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "HomeCareBooking",
+      default: null,
+    },
+    relatedInsurancePolicy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "PatientInsurancePolicy",
       default: null,
     },
     isRead: {

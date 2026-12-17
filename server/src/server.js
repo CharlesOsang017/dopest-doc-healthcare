@@ -340,10 +340,10 @@ const startServer = async () => {
     await connectToDB();
 
     await checkMissedCalls();
-    await expireInsurancePolicies();
+    await expireInsurancePolicies(io);
 
     setInterval(checkMissedCalls, 5000);
-    setInterval(expireInsurancePolicies, 60 * 60 * 1000);
+    setInterval(() => expireInsurancePolicies(io), 60 * 60 * 1000);
 
     httpServer.listen(port, () => {
       console.log(`The server is running on port ${port}`);

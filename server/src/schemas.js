@@ -765,3 +765,21 @@ export const reviewPatientInsurancePolicySchema = z
     reviewNotes: z.string().trim().max(1000).optional().default(""),
   })
   .strict();
+
+export const createInsurancePolicyRenewalSchema = z
+  .object({
+    requestedStartDate: z.coerce.date(),
+    requestedEndDate: z.coerce.date(),
+  })
+  .strict()
+  .refine((data) => data.requestedEndDate > data.requestedStartDate, {
+    message: "Renewal end date must be after the start date.",
+    path: ["requestedEndDate"],
+  });
+
+export const reviewInsurancePolicyRenewalSchema = z
+  .object({
+    decision: z.enum(["approve", "reject"]),
+    reviewNotes: z.string().trim().max(1000).optional().default(""),
+  })
+  .strict();
