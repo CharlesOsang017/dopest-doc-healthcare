@@ -10,7 +10,8 @@ import {
   cancelInsuranceClaim,
   markInsuranceClaimAsPaid,
 } from "../controllers/insuranceClaim.controller.js";
-
+import insuranceDocumentUpload from "../middleware/insuranceDocumentUpload.middleware.js";
+import { uploadInsuranceClaimDocument } from "../controllers/insuranceClaim.controller.js";
 const router = express.Router();
 
 router.use(protect);
@@ -24,7 +25,11 @@ router.patch("/:claimId/cancel", cancelInsuranceClaim);
 router.get("/admin/pending", getPendingInsuranceClaims);
 router.patch("/:claimId/review", reviewInsuranceClaim);
 router.patch("/:claimId/pay", markInsuranceClaimAsPaid);
-
+router.post(
+  "/:claimId/documents",
+  insuranceDocumentUpload.single("document"),
+  uploadInsuranceClaimDocument,
+);
 // Shared detail route
 router.get("/:claimId", getInsuranceClaimById);
 

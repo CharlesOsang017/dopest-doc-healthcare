@@ -105,6 +105,31 @@ const insuranceClaimSchema = new mongoose.Schema(
       maxlength: 2000,
       default: "",
     },
+    documents: [
+      {
+        documentType: {
+          type: String,
+          enum: ["receipt", "invoice", "medical-report"],
+          required: true,
+        },
+        url: {
+          type: String,
+          required: true,
+        },
+        publicId: {
+          type: String,
+          required: true,
+        },
+        format: {
+          type: String,
+          default: "",
+        },
+        uploadedAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
   },
   { timestamps: true },
 );

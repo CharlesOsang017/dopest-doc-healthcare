@@ -3,6 +3,7 @@ import InsuranceClaim from "../models/insuranceClaim.model.js";
 import PatientInsurancePolicy from "../models/patientInsurancePolicy.model.js";
 import { createInsuranceClaimSchema } from "../schemas.js";
 import { reviewInsuranceClaimSchema } from "../schemas.js";
+import uploadInsuranceDocumentToCloudinary from "../utils/uploadInsuranceDocumentToCloudinary.js";
 
 export const createInsuranceClaim = async (req, res) => {
   try {
@@ -449,6 +450,86 @@ export const markInsuranceClaimAsPaid = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to update insurance claim payment status.",
+    });
+  }
+};
+
+export const uploadInsuranceClaimDocument = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can upload claim documents.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const { documentType } = req.body;
+
+    if (!["receipt", "invoice", "medical-report"].includes(documentType)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid document type.",
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "Please upload a document.",
+      });
+    }
+
+    const claim = await InsuranceClaim.findOne({
+      _id: req.params.claimId,
+      patient: req.user._id,
+    });
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    if (["paid", "cancelled", "rejected"].includes(claim.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Documents cannot be uploaded to this claim.",
+      });
+    }
+
+    const uploadedDocument = await uploadInsuranceDocumentToCloudinary(
+      req.file.buffer,
+      `dopest-doc/insurance-claims/${claim._id}`,
+    );
+
+    claim.documents.push({
+      documentType,
+      url: uploadedDocument.secure_url,
+      publicId: uploadedDocument.public_id,
+      format: uploadedDocument.format || "",
+    });
+
+    await claim.save();
+
+    return res.status(201).json({
+      success: true,
+      message: "Insurance claim document uploaded successfully.",
+      documents: claim.documents,
+    });
+  } catch (error) {
+    console.error("Insurance claim document upload error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to upload insurance claim document.",
     });
   }
 };
