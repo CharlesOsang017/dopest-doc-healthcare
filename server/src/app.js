@@ -34,6 +34,7 @@ import insuranceProviderRoutes from "./routes/insuranceProvider.route.js";
 import insurancePlanRoutes from "./routes/insurancePlan.route.js";
 import patientInsurancePolicyRoutes from "./routes/patientInsurancePolicy.route.js";
 import insurancePolicyRenewalRoutes from "./routes/insurancePolicyRenewal.route.js";
+import insuranceClaimRoutes from "./routes/insuranceClaim.route.js";
 
 const app = express();
 
@@ -85,5 +86,6 @@ app.use("/api/v1/insurance-providers", insuranceProviderRoutes);
 app.use("/api/v1/insurance-plans", insurancePlanRoutes);
 app.use("/api/v1/patient-insurance-policies", patientInsurancePolicyRoutes);
 app.use("/api/v1/insurance-policy-renewals", insurancePolicyRenewalRoutes);
+app.use("/api/v1/insurance-claims", insuranceClaimRoutes);
 
 export default app;

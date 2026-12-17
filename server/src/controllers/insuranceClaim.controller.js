@@ -1,0 +1,454 @@
+import mongoose from "mongoose";
+import InsuranceClaim from "../models/insuranceClaim.model.js";
+import PatientInsurancePolicy from "../models/patientInsurancePolicy.model.js";
+import { createInsuranceClaimSchema } from "../schemas.js";
+import { reviewInsuranceClaimSchema } from "../schemas.js";
+
+export const createInsuranceClaim = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can submit insurance claims.",
+      });
+    }
+
+    const validation = createInsuranceClaimSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Validation failed.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const {
+      policyId,
+      claimType,
+      description,
+      serviceDate,
+      claimedAmount,
+      currency,
+      notes,
+    } = validation.data;
+
+    if (!mongoose.Types.ObjectId.isValid(policyId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance policy ID.",
+      });
+    }
+
+    const policy = await PatientInsurancePolicy.findOne({
+      _id: policyId,
+      patient: req.user._id,
+    });
+
+    if (!policy) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance policy not found.",
+      });
+    }
+
+    if (policy.status !== "active") {
+      return res.status(400).json({
+        success: false,
+        message: "Claims can only be submitted against active policies.",
+      });
+    }
+
+    if (serviceDate < policy.startDate || serviceDate > policy.endDate) {
+      return res.status(400).json({
+        success: false,
+        message: "Service date must fall within the policy coverage period.",
+      });
+    }
+
+    const claimNumber = `CLM-${Date.now()}-${Math.floor(
+      1000 + Math.random() * 9000,
+    )}`;
+
+    const claim = await InsuranceClaim.create({
+      patient: req.user._id,
+      policy: policy._id,
+      provider: policy.provider,
+      claimNumber,
+      claimType,
+      description,
+      serviceDate,
+      claimedAmount,
+      currency,
+      notes,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Insurance claim submitted successfully.",
+      claim,
+    });
+  } catch (error) {
+    console.error("Create insurance claim error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to submit insurance claim.",
+    });
+  }
+};
+
+export const getMyInsuranceClaims = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can view their insurance claims.",
+      });
+    }
+
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
+    const skip = (page - 1) * limit;
+
+    const filter = {
+      patient: req.user._id,
+    };
+
+    if (req.query.status) {
+      const allowedStatuses = [
+        "submitted",
+        "under-review",
+        "approved",
+        "partially-approved",
+        "rejected",
+        "paid",
+        "cancelled",
+      ];
+
+      if (!allowedStatuses.includes(req.query.status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid claim status filter.",
+        });
+      }
+
+      filter.status = req.query.status;
+    }
+
+    const [claims, total] = await Promise.all([
+      InsuranceClaim.find(filter)
+        .populate("policy", "policyNumber startDate endDate status")
+        .populate("provider", "name logo contactEmail contactPhone")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit),
+
+      InsuranceClaim.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      count: claims.length,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+      claims,
+    });
+  } catch (error) {
+    console.error("Get patient insurance claims error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve insurance claims.",
+    });
+  }
+};
+
+export const getInsuranceClaimById = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const claim = await InsuranceClaim.findById(req.params.claimId)
+      .populate("patient", "name email")
+      .populate("policy", "policyNumber startDate endDate status")
+      .populate("provider", "name logo contactEmail contactPhone")
+      .populate("reviewedBy", "name email");
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    if (
+      req.user.role !== "admin" &&
+      claim.patient._id.toString() !== req.user._id.toString()
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not authorized to view this claim.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      claim,
+    });
+  } catch (error) {
+    console.error("Get insurance claim details error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve insurance claim.",
+    });
+  }
+};
+
+export const getPendingInsuranceClaims = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can access the claims queue.",
+      });
+    }
+
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
+    const skip = (page - 1) * limit;
+
+    const filter = {
+      status: { $in: ["submitted", "under-review"] },
+    };
+
+    const [claims, total] = await Promise.all([
+      InsuranceClaim.find(filter)
+        .populate("patient", "name email")
+        .populate("policy", "policyNumber")
+        .populate("provider", "name")
+        .sort({ createdAt: 1 })
+        .skip(skip)
+        .limit(limit),
+
+      InsuranceClaim.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      count: claims.length,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+      claims,
+    });
+  } catch (error) {
+    console.error("Get pending insurance claims error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve pending insurance claims.",
+    });
+  }
+};
+
+export const reviewInsuranceClaim = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can review insurance claims.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const validation = reviewInsuranceClaimSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Validation failed.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const { decision, approvedAmount, reviewNotes } = validation.data;
+
+    const claim = await InsuranceClaim.findById(req.params.claimId);
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    if (!["submitted", "under-review"].includes(claim.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "This claim can no longer be reviewed.",
+      });
+    }
+
+    if (decision === "approve") {
+      claim.status = "approved";
+      claim.approvedAmount = approvedAmount ?? claim.claimedAmount;
+    } else if (decision === "partially-approve") {
+      if (approvedAmount >= claim.claimedAmount) {
+        return res.status(400).json({
+          success: false,
+          message: "Approved amount must be less than the claimed amount.",
+        });
+      }
+
+      claim.status = "partially-approved";
+      claim.approvedAmount = approvedAmount;
+    } else {
+      claim.status = "rejected";
+      claim.approvedAmount = 0;
+    }
+
+    claim.reviewedBy = req.user._id;
+    claim.reviewedAt = new Date();
+    claim.reviewNotes = reviewNotes;
+
+    await claim.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Insurance claim reviewed successfully.",
+      claim,
+    });
+  } catch (error) {
+    console.error("Review insurance claim error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to review insurance claim.",
+    });
+  }
+};
+
+export const cancelInsuranceClaim = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can cancel their insurance claims.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const claim = await InsuranceClaim.findOne({
+      _id: req.params.claimId,
+      patient: req.user._id,
+    });
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    if (claim.status !== "submitted") {
+      return res.status(400).json({
+        success: false,
+        message: "Only submitted claims can be cancelled.",
+      });
+    }
+
+    claim.status = "cancelled";
+
+    await claim.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Insurance claim cancelled successfully.",
+      claim,
+    });
+  } catch (error) {
+    console.error("Cancel insurance claim error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to cancel insurance claim.",
+    });
+  }
+};
+
+export const markInsuranceClaimAsPaid = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can confirm claim payments.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const claim = await InsuranceClaim.findById(req.params.claimId);
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    if (!["approved", "partially-approved"].includes(claim.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Only approved claims can be marked as paid.",
+      });
+    }
+
+    claim.status = "paid";
+    claim.paidAt = new Date();
+
+    await claim.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Insurance claim marked as paid successfully.",
+      claim,
+    });
+  } catch (error) {
+    console.error("Mark insurance claim as paid error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update insurance claim payment status.",
+    });
+  }
+};

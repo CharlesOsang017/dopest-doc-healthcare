@@ -783,3 +783,50 @@ export const reviewInsurancePolicyRenewalSchema = z
     reviewNotes: z.string().trim().max(1000).optional().default(""),
   })
   .strict();
+
+export const createInsuranceClaimSchema = z
+  .object({
+    policyId: z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid policy ID."),
+    claimType: z.enum([
+      "consultation",
+      "medication",
+      "laboratory",
+      "hospitalization",
+      "surgery",
+      "emergency",
+      "other",
+    ]),
+    description: z.string().trim().min(10).max(2000),
+    serviceDate: z.coerce.date(),
+    claimedAmount: z.coerce.number().positive(),
+    currency: z.string().trim().length(3).optional().default("KES"),
+    notes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict();
+
+export const reviewInsuranceClaimSchema = z
+  .object({
+    decision: z.enum(["approve", "partially-approve", "reject"]),
+    approvedAmount: z.coerce.number().min(0).optional(),
+    reviewNotes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.decision !== "partially-approve" ||
+      (data.approvedAmount !== undefined && data.approvedAmount > 0),
+    {
+      message: "A positive approved amount is required for partial approval.",
+      path: ["approvedAmount"],
+    },
+  )
+  .refine(
+    (data) =>
+      data.decision !== "approve" ||
+      data.approvedAmount === undefined ||
+      data.approvedAmount > 0,
+    {
+      message: "Approved amount must be positive.",
+      path: ["approvedAmount"],
+    },
+  );
