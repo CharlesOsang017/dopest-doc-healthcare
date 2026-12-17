@@ -9,6 +9,7 @@ import Conversation from "./models/conversation.model.js";
 import Message from "./models/message.model.js";
 import Notification from "./models/notification.model.js";
 import CallSession from "./models/callSession.model.js";
+import expireInsurancePolicies from "./services/insurancePolicyExpiration.service.js";
 
 dotenv.config();
 
@@ -339,8 +340,10 @@ const startServer = async () => {
     await connectToDB();
 
     await checkMissedCalls();
+    await expireInsurancePolicies();
 
     setInterval(checkMissedCalls, 5000);
+    setInterval(expireInsurancePolicies, 60 * 60 * 1000);
 
     httpServer.listen(port, () => {
       console.log(`The server is running on port ${port}`);

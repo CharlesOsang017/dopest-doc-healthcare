@@ -73,6 +73,31 @@ const patientInsurancePolicySchema = new mongoose.Schema(
       maxlength: 1000,
       default: "",
     },
+    documents: [
+      {
+        documentType: {
+          type: String,
+          enum: ["policy-card", "certificate"],
+          required: true,
+        },
+        url: {
+          type: String,
+          required: true,
+        },
+        publicId: {
+          type: String,
+          required: true,
+        },
+        format: {
+          type: String,
+          default: "",
+        },
+        uploadedAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
   },
   { timestamps: true },
 );

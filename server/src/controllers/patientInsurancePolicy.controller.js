@@ -7,6 +7,7 @@ import {
   reviewPatientInsurancePolicySchema,
   updatePatientInsurancePolicySchema,
 } from "../schemas.js";
+import uploadInsuranceDocumentToCloudinary from "../utils/uploadInsuranceDocumentToCloudinary.js";
 
 export const createPatientInsurancePolicy = async (req, res) => {
   try {
@@ -473,6 +474,88 @@ export const getPendingInsurancePolicies = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve pending insurance policies.",
+    });
+  }
+};
+
+export const uploadPatientInsuranceDocument = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can upload insurance documents.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.policyId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance policy ID.",
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide an insurance document.",
+      });
+    }
+
+    const { documentType } = req.body;
+
+    if (!["policy-card", "certificate"].includes(documentType)) {
+      return res.status(400).json({
+        success: false,
+        message: "Document type must be policy-card or certificate.",
+      });
+    }
+
+    const policy = await PatientInsurancePolicy.findOne({
+      _id: req.params.policyId,
+      patient: req.user._id,
+    });
+
+    if (!policy) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance policy not found.",
+      });
+    }
+
+    if (!["pending", "active"].includes(policy.status)) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Documents can only be uploaded for pending or active policies.",
+      });
+    }
+
+    const uploadResult = await uploadInsuranceDocumentToCloudinary(
+      req.file.buffer,
+      `dopest-doc/insurance-policies/${policy._id}`,
+    );
+
+    policy.documents.push({
+      documentType,
+      url: uploadResult.secure_url,
+      publicId: uploadResult.public_id,
+      format: uploadResult.format || "",
+      uploadedAt: new Date(),
+    });
+
+    await policy.save();
+
+    return res.status(201).json({
+      success: true,
+      message: "Insurance document uploaded successfully.",
+      documents: policy.documents,
+    });
+  } catch (error) {
+    console.error("Upload insurance document error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to upload insurance document.",
     });
   }
 };
