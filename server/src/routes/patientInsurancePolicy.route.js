@@ -4,6 +4,8 @@ import {
   createPatientInsurancePolicy,
   getMyInsurancePolicies,
   getPatientInsurancePolicyById,
+  getPendingInsurancePolicies,
+  reviewPatientInsurancePolicy,
   updatePatientInsurancePolicy,
 } from "../controllers/patientInsurancePolicy.controller.js";
 import { protect } from "../middleware/auth.middleware.js";
@@ -17,4 +19,7 @@ router.get("/my", getMyInsurancePolicies);
 router.get("/:policyId", getPatientInsurancePolicyById);
 router.patch("/:policyId", updatePatientInsurancePolicy);
 router.patch("/:policyId/cancel", cancelPatientInsurancePolicy);
+router.patch("/:policyId/review", reviewPatientInsurancePolicy);
+router.get("/admin/pending", getPendingInsurancePolicies);
+
 export default router;

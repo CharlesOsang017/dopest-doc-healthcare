@@ -758,3 +758,10 @@ export const updatePatientInsurancePolicySchema = z
     notes: z.string().trim().max(1000).optional(),
   })
   .strict();
+
+export const reviewPatientInsurancePolicySchema = z
+  .object({
+    decision: z.enum(["approve", "reject"]),
+    reviewNotes: z.string().trim().max(1000).optional().default(""),
+  })
+  .strict();

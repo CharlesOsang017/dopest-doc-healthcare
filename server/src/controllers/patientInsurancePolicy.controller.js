@@ -4,6 +4,7 @@ import InsuranceProvider from "../models/insuranceProvider.model.js";
 import InsurancePlan from "../models/insurancePlan.model.js";
 import {
   patientInsurancePolicySchema,
+  reviewPatientInsurancePolicySchema,
   updatePatientInsurancePolicySchema,
 } from "../schemas.js";
 
@@ -112,7 +113,7 @@ export const getMyInsurancePolicies = async (req, res) => {
 
     if (req.query.status) {
       if (
-        !["pending", "active", "expired", "cancelled"].includes(
+        !["pending", "active", "rejected", "expired", "cancelled"].includes(
           req.query.status,
         )
       ) {
@@ -357,6 +358,121 @@ export const cancelPatientInsurancePolicy = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to cancel insurance policy.",
+    });
+  }
+};
+
+export const reviewPatientInsurancePolicy = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can review insurance policies.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.policyId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance policy ID.",
+      });
+    }
+
+    const validation = reviewPatientInsurancePolicySchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Validation failed.",
+        errors: validation.error.errors,
+      });
+    }
+
+    const policy = await PatientInsurancePolicy.findById(req.params.policyId);
+
+    if (!policy) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance policy not found.",
+      });
+    }
+
+    if (policy.status !== "pending") {
+      return res.status(400).json({
+        success: false,
+        message: "Only pending insurance policies can be reviewed.",
+      });
+    }
+
+    const { decision, reviewNotes } = validation.data;
+
+    policy.status = decision === "approve" ? "active" : "rejected";
+    policy.reviewedBy = req.user._id;
+    policy.reviewedAt = new Date();
+    policy.reviewNotes = reviewNotes;
+
+    await policy.save();
+
+    return res.status(200).json({
+      success: true,
+      message:
+        decision === "approve"
+          ? "Insurance policy approved successfully."
+          : "Insurance policy rejected successfully.",
+      policy,
+    });
+  } catch (error) {
+    console.error("Review patient insurance policy error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to review insurance policy.",
+    });
+  }
+};
+
+export const getPendingInsurancePolicies = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can view pending insurance policies.",
+      });
+    }
+
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 20),
+    );
+
+    const filter = { status: "pending" };
+
+    const [policies, total] = await Promise.all([
+      PatientInsurancePolicy.find(filter)
+        .populate("patient", "name email")
+        .populate("provider", "name logo contactEmail contactPhone")
+        .populate("plan", "name planType coverageLimit currency")
+        .sort({ createdAt: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit),
+      PatientInsurancePolicy.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      count: policies.length,
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+      policies,
+    });
+  } catch (error) {
+    console.error("Get pending insurance policies error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve pending insurance policies.",
     });
   }
 };

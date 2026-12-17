@@ -48,9 +48,24 @@ const patientInsurancePolicySchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["pending", "active", "expired", "cancelled"],
+      enum: ["pending", "active", "rejected", "expired", "cancelled"],
       default: "pending",
       index: true,
+    },
+    reviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    reviewNotes: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+      default: "",
     },
     notes: {
       type: String,
