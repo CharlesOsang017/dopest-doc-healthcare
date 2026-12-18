@@ -134,6 +134,57 @@ const insuranceClaimSchema = new mongoose.Schema(
       maxlength: 2000,
       default: "",
     },
+    history: [
+      {
+        action: {
+          type: String,
+          enum: [
+            "submitted",
+            "provider-assessed",
+            "approved",
+            "partially-approved",
+            "rejected",
+            "settlement-recorded",
+            "payment-confirmed",
+            "cancelled",
+            "document-uploaded",
+          ],
+          required: true,
+        },
+        performedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        previousStatus: {
+          type: String,
+          default: "",
+        },
+        newStatus: {
+          type: String,
+          default: "",
+        },
+        amount: {
+          type: Number,
+          default: null,
+        },
+        notes: {
+          type: String,
+          trim: true,
+          maxlength: 2000,
+          default: "",
+        },
+        reference: {
+          type: String,
+          trim: true,
+          default: "",
+        },
+        createdAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
     documents: [
       {
         documentType: {

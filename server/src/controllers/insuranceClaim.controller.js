@@ -38,6 +38,29 @@ const sendInsuranceClaimNotification = async ({
     console.error("Insurance claim notification error:", error);
   }
 };
+
+const addInsuranceClaimHistory = ({
+  claim,
+  action,
+  performedBy = null,
+  previousStatus = "",
+  newStatus = "",
+  amount = null,
+  notes = "",
+  reference = "",
+}) => {
+  claim.history.push({
+    action,
+    performedBy,
+    previousStatus,
+    newStatus,
+    amount,
+    notes,
+    reference,
+    createdAt: new Date(),
+  });
+};
+
 export const createInsuranceClaim = async (req, res) => {
   try {
     if (req.user.role !== "patient") {
@@ -158,6 +181,18 @@ export const createInsuranceClaim = async (req, res) => {
       currency,
       notes,
     });
+
+    addInsuranceClaimHistory({
+      claim,
+      action: "submitted",
+      performedBy: req.user._id,
+      previousStatus: "",
+      newStatus: "submitted",
+      amount: claimedAmount,
+      notes: "Insurance claim submitted.",
+    });
+
+    await claim.save();
 
     await sendInsuranceClaimNotification({
       req,
@@ -458,6 +493,8 @@ export const reviewInsuranceClaim = async (req, res) => {
       }
     }
 
+    const previousStatus = claim.status;
+
     if (decision === "approve") {
       claim.status = "approved";
       claim.approvedAmount = approvedAmount ?? claim.claimedAmount;
@@ -475,6 +512,21 @@ export const reviewInsuranceClaim = async (req, res) => {
       claim.status = "rejected";
       claim.approvedAmount = 0;
     }
+
+    addInsuranceClaimHistory({
+      claim,
+      action:
+        claim.status === "approved"
+          ? "approved"
+          : claim.status === "partially-approved"
+            ? "partially-approved"
+            : "rejected",
+      performedBy: req.user._id,
+      previousStatus,
+      newStatus: claim.status,
+      amount: claim.approvedAmount,
+      notes: reviewNotes,
+    });
 
     claim.reviewedBy = req.user._id;
     claim.reviewedAt = new Date();
@@ -551,7 +603,18 @@ export const cancelInsuranceClaim = async (req, res) => {
       });
     }
 
+    const previousStatus = claim.status;
+
     claim.status = "cancelled";
+
+    addInsuranceClaimHistory({
+      claim,
+      action: "cancelled",
+      performedBy: req.user._id,
+      previousStatus,
+      newStatus: claim.status,
+      notes: "Insurance claim cancelled by patient.",
+    });
 
     await claim.save();
 
@@ -602,8 +665,20 @@ export const markInsuranceClaimAsPaid = async (req, res) => {
       });
     }
 
+    const previousStatus = claim.status;
+
     claim.status = "paid";
     claim.paidAt = new Date();
+
+    addInsuranceClaimHistory({
+      claim,
+      action: "payment-confirmed",
+      performedBy: req.user._id,
+      previousStatus,
+      newStatus: claim.status,
+      amount: claim.approvedAmount,
+      notes: "Insurance claim payment confirmed.",
+    });
 
     await claim.save();
 
@@ -686,12 +761,21 @@ export const uploadInsuranceClaimDocument = async (req, res) => {
       req.file.buffer,
       `dopest-doc/insurance-claims/${claim._id}`,
     );
-
     claim.documents.push({
       documentType,
       url: uploadedDocument.secure_url,
       publicId: uploadedDocument.public_id,
       format: uploadedDocument.format || "",
+    });
+
+    addInsuranceClaimHistory({
+      claim,
+      action: "document-uploaded",
+      performedBy: req.user._id,
+      previousStatus: claim.status,
+      newStatus: claim.status,
+      notes: `${documentType} document uploaded.`,
+      reference: uploadedDocument.public_id,
     });
 
     await claim.save();
@@ -849,10 +933,21 @@ export const assessProviderInsuranceClaim = async (req, res) => {
       });
     }
 
+    const previousStatus = claim.status;
+
     claim.status = "under-review";
     claim.providerReviewedBy = req.user._id;
     claim.providerReviewedAt = new Date();
     claim.providerNotes = providerNotes.trim();
+
+    addInsuranceClaimHistory({
+      claim,
+      action: "provider-assessed",
+      performedBy: req.user._id,
+      previousStatus,
+      newStatus: claim.status,
+      notes: providerNotes.trim(),
+    });
 
     await claim.save();
 
@@ -966,6 +1061,17 @@ export const recordInsuranceClaimSettlement = async (req, res) => {
     claim.settlementAmount = amount;
     claim.settledAt = new Date();
 
+    addInsuranceClaimHistory({
+      claim,
+      action: "settlement-recorded",
+      performedBy: req.user._id,
+      previousStatus: claim.status,
+      newStatus: claim.status,
+      amount,
+      notes: "Insurance claim settlement recorded.",
+      reference: settlementReference.trim(),
+    });
+
     await claim.save();
 
     await sendInsuranceClaimNotification({
@@ -988,6 +1094,198 @@ export const recordInsuranceClaimSettlement = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to record insurance claim settlement.",
+    });
+  }
+};
+
+export const getInsuranceClaimAnalytics = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can access insurance claim analytics.",
+      });
+    }
+
+    const { startDate, endDate, providerId } = req.query;
+
+    const filter = {};
+
+    if (startDate || endDate) {
+      filter.createdAt = {};
+
+      if (startDate) {
+        const start = new Date(startDate);
+
+        if (Number.isNaN(start.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid start date.",
+          });
+        }
+
+        start.setHours(0, 0, 0, 0);
+        filter.createdAt.$gte = start;
+      }
+
+      if (endDate) {
+        const end = new Date(endDate);
+
+        if (Number.isNaN(end.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid end date.",
+          });
+        }
+
+        end.setHours(23, 59, 59, 999);
+        filter.createdAt.$lte = end;
+      }
+    }
+
+    if (providerId) {
+      if (!mongoose.Types.ObjectId.isValid(providerId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid insurance provider ID.",
+        });
+      }
+
+      filter.provider = new mongoose.Types.ObjectId(providerId);
+    }
+
+    const [totalClaims, statusBreakdown, financialSummary] = await Promise.all([
+      InsuranceClaim.countDocuments(filter),
+
+      InsuranceClaim.aggregate([
+        { $match: filter },
+        {
+          $group: {
+            _id: "$status",
+            count: { $sum: 1 },
+          },
+        },
+      ]),
+
+      InsuranceClaim.aggregate([
+        { $match: filter },
+        {
+          $group: {
+            _id: null,
+            totalClaimedAmount: { $sum: "$claimedAmount" },
+            totalApprovedAmount: { $sum: "$approvedAmount" },
+            totalPaidAmount: {
+              $sum: {
+                $cond: [{ $eq: ["$status", "paid"] }, "$approvedAmount", 0],
+              },
+            },
+          },
+        },
+      ]),
+    ]);
+
+    const claimsByStatus = {
+      submitted: 0,
+      "under-review": 0,
+      approved: 0,
+      "partially-approved": 0,
+      rejected: 0,
+      paid: 0,
+      cancelled: 0,
+    };
+
+    statusBreakdown.forEach((item) => {
+      claimsByStatus[item._id] = item.count;
+    });
+
+    const financialTotals = financialSummary[0] || {
+      totalClaimedAmount: 0,
+      totalApprovedAmount: 0,
+      totalPaidAmount: 0,
+    };
+
+    return res.status(200).json({
+      success: true,
+      filters: {
+        startDate: startDate || null,
+        endDate: endDate || null,
+        providerId: providerId || null,
+      },
+      analytics: {
+        totalClaims,
+        claimsByStatus,
+        financialSummary: financialTotals,
+      },
+    });
+  } catch (error) {
+    console.error("Get insurance claim analytics error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve insurance claim analytics.",
+    });
+  }
+};
+
+export const getInsuranceClaimHistory = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const claim = await InsuranceClaim.findById(req.params.claimId).populate(
+      "history.performedBy",
+      "name email",
+    );
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    const isPatientOwner =
+      req.user.role === "patient" &&
+      claim.patient.toString() === req.user._id.toString();
+
+    const isAdmin = req.user.role === "admin";
+
+    let isAssignedProvider = false;
+
+    if (req.user.role === "supplier") {
+      const provider = await InsuranceProvider.findOne({
+        accountUser: req.user._id,
+        isActive: true,
+      });
+
+      isAssignedProvider =
+        provider && claim.provider.toString() === provider._id.toString();
+    }
+
+    if (!isPatientOwner && !isAdmin && !isAssignedProvider) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not authorized to view this claim history.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      claimNumber: claim.claimNumber,
+      history: claim.history.sort(
+        (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
+      ),
+    });
+  } catch (error) {
+    console.error("Get insurance claim history error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve insurance claim history.",
     });
   }
 };
