@@ -6,6 +6,7 @@ import { reviewInsuranceClaimSchema } from "../schemas.js";
 import uploadInsuranceDocumentToCloudinary from "../utils/uploadInsuranceDocumentToCloudinary.js";
 import InsuranceProvider from "../models/insuranceProvider.model.js";
 import Notification from "../models/notification.model.js";
+import InsurancePlan from "../models/insurancePlan.model.js";
 
 const sendInsuranceClaimNotification = async ({
   req,
@@ -96,6 +97,48 @@ export const createInsuranceClaim = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Service date must fall within the policy coverage period.",
+      });
+    }
+
+    const plan = await InsurancePlan.findById(policy.plan);
+
+    if (!plan || !plan.isActive) {
+      return res.status(400).json({
+        success: false,
+        message: "The insurance plan is unavailable or inactive.",
+      });
+    }
+
+    if (currency.toUpperCase() !== plan.currency.toUpperCase()) {
+      return res.status(400).json({
+        success: false,
+        message: `Claim currency must match the insurance plan currency (${plan.currency}).`,
+      });
+    }
+
+    const existingApprovedClaims = await InsuranceClaim.find({
+      policy: policy._id,
+      status: { $in: ["approved", "partially-approved", "paid"] },
+    }).select("approvedAmount");
+
+    const usedCoverage = existingApprovedClaims.reduce(
+      (total, existingClaim) => total + existingClaim.approvedAmount,
+      0,
+    );
+
+    const remainingCoverage = Math.max(0, plan.coverageLimit - usedCoverage);
+
+    if (claimedAmount > remainingCoverage) {
+      return res.status(400).json({
+        success: false,
+        message: "Claim amount exceeds the remaining insurance coverage.",
+        coverage: {
+          coverageLimit: plan.coverageLimit,
+          usedCoverage,
+          remainingCoverage,
+          requestedAmount: claimedAmount,
+          currency: plan.currency,
+        },
       });
     }
 
@@ -361,6 +404,58 @@ export const reviewInsuranceClaim = async (req, res) => {
         success: false,
         message: "This claim can no longer be reviewed.",
       });
+    }
+
+    if (decision !== "reject") {
+      const policy = await PatientInsurancePolicy.findById(claim.policy);
+
+      if (!policy) {
+        return res.status(404).json({
+          success: false,
+          message: "Insurance policy associated with this claim was not found.",
+        });
+      }
+
+      const plan = await InsurancePlan.findById(policy.plan);
+
+      if (!plan || !plan.isActive) {
+        return res.status(400).json({
+          success: false,
+          message: "The insurance plan is unavailable or inactive.",
+        });
+      }
+
+      const existingApprovedClaims = await InsuranceClaim.find({
+        _id: { $ne: claim._id },
+        policy: policy._id,
+        status: { $in: ["approved", "partially-approved", "paid"] },
+      }).select("approvedAmount");
+
+      const usedCoverage = existingApprovedClaims.reduce(
+        (total, existingClaim) => total + existingClaim.approvedAmount,
+        0,
+      );
+
+      const remainingCoverage = Math.max(0, plan.coverageLimit - usedCoverage);
+
+      const amountToApprove =
+        decision === "approve"
+          ? (approvedAmount ?? claim.claimedAmount)
+          : approvedAmount;
+
+      if (amountToApprove > remainingCoverage) {
+        return res.status(400).json({
+          success: false,
+          message: "Approved amount exceeds the remaining insurance coverage.",
+          coverage: {
+            coverageLimit: plan.coverageLimit,
+            usedCoverage,
+            remainingCoverage,
+            requestedApprovalAmount: amountToApprove,
+            currency: plan.currency,
+          },
+        });
+      }
     }
 
     if (decision === "approve") {
