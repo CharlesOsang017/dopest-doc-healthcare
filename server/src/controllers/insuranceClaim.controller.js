@@ -5,7 +5,38 @@ import { createInsuranceClaimSchema } from "../schemas.js";
 import { reviewInsuranceClaimSchema } from "../schemas.js";
 import uploadInsuranceDocumentToCloudinary from "../utils/uploadInsuranceDocumentToCloudinary.js";
 import InsuranceProvider from "../models/insuranceProvider.model.js";
+import Notification from "../models/notification.model.js";
 
+const sendInsuranceClaimNotification = async ({
+  req,
+  recipient,
+  sender = null,
+  title,
+  message,
+  claimId,
+}) => {
+  try {
+    const notification = await Notification.create({
+      recipient,
+      sender,
+      type: "insurance-claim-update",
+      title,
+      message,
+      relatedInsuranceClaim: claimId,
+    });
+
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(`user:${recipient.toString()}`).emit(
+        "notification:insurance-claim-update",
+        notification,
+      );
+    }
+  } catch (error) {
+    console.error("Insurance claim notification error:", error);
+  }
+};
 export const createInsuranceClaim = async (req, res) => {
   try {
     if (req.user.role !== "patient") {
@@ -84,6 +115,28 @@ export const createInsuranceClaim = async (req, res) => {
       currency,
       notes,
     });
+
+    await sendInsuranceClaimNotification({
+      req,
+      recipient: req.user._id,
+      title: "Insurance claim submitted",
+      message: `Your insurance claim ${claim.claimNumber} was submitted successfully.`,
+      claimId: claim._id,
+    });
+
+    const provider = await InsuranceProvider.findById(claim.provider).select(
+      "accountUser",
+    );
+
+    if (provider?.accountUser) {
+      await sendInsuranceClaimNotification({
+        req,
+        recipient: provider.accountUser,
+        title: "New insurance claim received",
+        message: `A new insurance claim ${claim.claimNumber} requires review.`,
+        claimId: claim._id,
+      });
+    }
 
     return res.status(201).json({
       success: true,
@@ -334,6 +387,25 @@ export const reviewInsuranceClaim = async (req, res) => {
 
     await claim.save();
 
+    await sendInsuranceClaimNotification({
+      req,
+      recipient: claim.patient,
+      sender: req.user._id,
+      title:
+        claim.status === "approved"
+          ? "Insurance claim approved"
+          : claim.status === "partially-approved"
+            ? "Insurance claim partially approved"
+            : "Insurance claim rejected",
+      message:
+        claim.status === "approved"
+          ? `Your insurance claim ${claim.claimNumber} has been approved for ${claim.currency} ${claim.approvedAmount}.`
+          : claim.status === "partially-approved"
+            ? `Your insurance claim ${claim.claimNumber} has been partially approved for ${claim.currency} ${claim.approvedAmount}.`
+            : `Your insurance claim ${claim.claimNumber} was rejected.`,
+      claimId: claim._id,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Insurance claim reviewed successfully.",
@@ -439,6 +511,15 @@ export const markInsuranceClaimAsPaid = async (req, res) => {
     claim.paidAt = new Date();
 
     await claim.save();
+
+    await sendInsuranceClaimNotification({
+      req,
+      recipient: claim.patient,
+      sender: req.user._id,
+      title: "Insurance claim payment confirmed",
+      message: `Payment has been confirmed for your insurance claim ${claim.claimNumber}.`,
+      claimId: claim._id,
+    });
 
     return res.status(200).json({
       success: true,
@@ -680,6 +761,15 @@ export const assessProviderInsuranceClaim = async (req, res) => {
 
     await claim.save();
 
+    await sendInsuranceClaimNotification({
+      req,
+      recipient: claim.patient,
+      sender: req.user._id,
+      title: "Insurance claim under review",
+      message: `Your insurance claim ${claim.claimNumber} is now under review by your insurance provider.`,
+      claimId: claim._id,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Insurance claim assessment recorded successfully.",
@@ -782,6 +872,15 @@ export const recordInsuranceClaimSettlement = async (req, res) => {
     claim.settledAt = new Date();
 
     await claim.save();
+
+    await sendInsuranceClaimNotification({
+      req,
+      recipient: claim.patient,
+      sender: req.user._id,
+      title: "Insurance claim settlement recorded",
+      message: `A settlement of ${claim.currency} ${claim.settlementAmount} has been recorded for your insurance claim ${claim.claimNumber}.`,
+      claimId: claim._id,
+    });
 
     return res.status(200).json({
       success: true,
