@@ -4,6 +4,7 @@ import PatientInsurancePolicy from "../models/patientInsurancePolicy.model.js";
 import { createInsuranceClaimSchema } from "../schemas.js";
 import { reviewInsuranceClaimSchema } from "../schemas.js";
 import uploadInsuranceDocumentToCloudinary from "../utils/uploadInsuranceDocumentToCloudinary.js";
+import InsuranceProvider from "../models/insuranceProvider.model.js";
 
 export const createInsuranceClaim = async (req, res) => {
   try {
@@ -530,6 +531,269 @@ export const uploadInsuranceClaimDocument = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to upload insurance claim document.",
+    });
+  }
+};
+
+export const getProviderInsuranceClaims = async (req, res) => {
+  try {
+    if (req.user.role !== "supplier") {
+      return res.status(403).json({
+        success: false,
+        message: "Only assigned insurance provider accounts can access claims.",
+      });
+    }
+
+    const provider = await InsuranceProvider.findOne({
+      accountUser: req.user._id,
+      isActive: true,
+    });
+
+    if (!provider) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Your account is not assigned to an active insurance provider.",
+      });
+    }
+
+    const { page = 1, limit = 20, status } = req.query;
+    const pageNumber = Math.max(1, Number(page) || 1);
+    const limitNumber = Math.min(50, Math.max(1, Number(limit) || 20));
+
+    const filter = { provider: provider._id };
+
+    if (
+      status &&
+      [
+        "submitted",
+        "under-review",
+        "approved",
+        "partially-approved",
+        "rejected",
+        "paid",
+        "cancelled",
+      ].includes(status)
+    ) {
+      filter.status = status;
+    }
+
+    const [claims, total] = await Promise.all([
+      InsuranceClaim.find(filter)
+        .populate("patient", "name email phone")
+        .populate("policy", "policyNumber startDate endDate status")
+        .sort({ createdAt: -1 })
+        .skip((pageNumber - 1) * limitNumber)
+        .limit(limitNumber),
+
+      InsuranceClaim.countDocuments(filter),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      provider: {
+        id: provider._id,
+        name: provider.name,
+      },
+      claims,
+      pagination: {
+        total,
+        page: pageNumber,
+        limit: limitNumber,
+        totalPages: Math.ceil(total / limitNumber),
+      },
+    });
+  } catch (error) {
+    console.error("Get provider insurance claims error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve provider insurance claims.",
+    });
+  }
+};
+
+export const assessProviderInsuranceClaim = async (req, res) => {
+  try {
+    if (req.user.role !== "supplier") {
+      return res.status(403).json({
+        success: false,
+        message: "Only insurance provider accounts can assess claims.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const provider = await InsuranceProvider.findOne({
+      accountUser: req.user._id,
+      isActive: true,
+    });
+
+    if (!provider) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Your account is not assigned to an active insurance provider.",
+      });
+    }
+
+    const claim = await InsuranceClaim.findOne({
+      _id: req.params.claimId,
+      provider: provider._id,
+    });
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    if (!["submitted", "under-review"].includes(claim.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "This claim can no longer be assessed by the provider.",
+      });
+    }
+
+    const { providerNotes = "" } = req.body;
+
+    if (
+      typeof providerNotes !== "string" ||
+      providerNotes.trim().length > 2000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Provider notes must be a string of at most 2000 characters.",
+      });
+    }
+
+    claim.status = "under-review";
+    claim.providerReviewedBy = req.user._id;
+    claim.providerReviewedAt = new Date();
+    claim.providerNotes = providerNotes.trim();
+
+    await claim.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Insurance claim assessment recorded successfully.",
+      claim,
+    });
+  } catch (error) {
+    console.error("Provider insurance claim assessment error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to assess insurance claim.",
+    });
+  }
+};
+
+export const recordInsuranceClaimSettlement = async (req, res) => {
+  try {
+    if (req.user.role !== "supplier") {
+      return res.status(403).json({
+        success: false,
+        message: "Only insurance provider accounts can record settlements.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.claimId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance claim ID.",
+      });
+    }
+
+    const provider = await InsuranceProvider.findOne({
+      accountUser: req.user._id,
+      isActive: true,
+    });
+
+    if (!provider) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Your account is not assigned to an active insurance provider.",
+      });
+    }
+
+    const claim = await InsuranceClaim.findOne({
+      _id: req.params.claimId,
+      provider: provider._id,
+    });
+
+    if (!claim) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance claim not found.",
+      });
+    }
+
+    if (!["approved", "partially-approved"].includes(claim.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Only approved claims can receive settlement records.",
+      });
+    }
+
+    if (claim.settledAt) {
+      return res.status(409).json({
+        success: false,
+        message: "A settlement has already been recorded for this claim.",
+      });
+    }
+
+    const { settlementReference, settlementAmount } = req.body;
+
+    if (
+      typeof settlementReference !== "string" ||
+      !settlementReference.trim() ||
+      settlementReference.trim().length > 150
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid settlement reference is required.",
+      });
+    }
+
+    const amount = Number(settlementAmount);
+
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      amount > claim.approvedAmount
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Settlement amount must be positive and cannot exceed the approved amount.",
+      });
+    }
+
+    claim.settlementReference = settlementReference.trim();
+    claim.settlementAmount = amount;
+    claim.settledAt = new Date();
+
+    await claim.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Insurance claim settlement recorded successfully.",
+      claim,
+    });
+  } catch (error) {
+    console.error("Record insurance claim settlement error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to record insurance claim settlement.",
     });
   }
 };

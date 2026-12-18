@@ -9,6 +9,9 @@ import {
   reviewInsuranceClaim,
   cancelInsuranceClaim,
   markInsuranceClaimAsPaid,
+  getProviderInsuranceClaims,
+  assessProviderInsuranceClaim,
+  recordInsuranceClaimSettlement,
 } from "../controllers/insuranceClaim.controller.js";
 import insuranceDocumentUpload from "../middleware/insuranceDocumentUpload.middleware.js";
 import { uploadInsuranceClaimDocument } from "../controllers/insuranceClaim.controller.js";
@@ -19,6 +22,9 @@ router.use(protect);
 // Patient routes
 router.post("/", createInsuranceClaim);
 router.get("/my", getMyInsuranceClaims);
+router.get("/provider/my", getProviderInsuranceClaims);
+router.patch("/provider/:claimId/assess", assessProviderInsuranceClaim);
+router.patch("/provider/:claimId/settlement", recordInsuranceClaimSettlement);
 router.patch("/:claimId/cancel", cancelInsuranceClaim);
 
 // Admin routes

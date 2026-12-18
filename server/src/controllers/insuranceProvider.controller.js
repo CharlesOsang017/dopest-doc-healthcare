@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import InsuranceProvider from "../models/insuranceProvider.model.js";
 import { insuranceProviderSchema } from "../schemas.js";
+import User from "../models/user.model.js";
 
 export const createInsuranceProvider = async (req, res) => {
   try {
@@ -176,6 +177,86 @@ export const updateInsuranceProvider = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to update insurance provider.",
+    });
+  }
+};
+
+export const assignInsuranceProviderAccount = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only administrators can assign provider accounts.",
+      });
+    }
+
+    const { providerId } = req.params;
+    const { accountUserId } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(providerId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid insurance provider ID.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(accountUserId)) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid supplier account ID is required.",
+      });
+    }
+
+    const [provider, accountUser] = await Promise.all([
+      InsuranceProvider.findById(providerId),
+      User.findById(accountUserId),
+    ]);
+
+    if (!provider) {
+      return res.status(404).json({
+        success: false,
+        message: "Insurance provider not found.",
+      });
+    }
+
+    if (
+      !accountUser ||
+      !accountUser.isActive ||
+      accountUser.role !== "supplier"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "The account must belong to an active supplier.",
+      });
+    }
+
+    const existingAssignment = await InsuranceProvider.findOne({
+      accountUser: accountUserId,
+      _id: { $ne: providerId },
+    });
+
+    if (existingAssignment) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This supplier account is already assigned to another insurance provider.",
+      });
+    }
+
+    provider.accountUser = accountUserId;
+    await provider.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Insurance provider account assigned successfully.",
+      provider,
+    });
+  } catch (error) {
+    console.error("Assign insurance provider account error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to assign insurance provider account.",
     });
   }
 };

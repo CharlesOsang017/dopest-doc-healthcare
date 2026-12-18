@@ -95,6 +95,35 @@ const insuranceClaimSchema = new mongoose.Schema(
       maxlength: 2000,
       default: "",
     },
+    providerReviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    providerReviewedAt: {
+      type: Date,
+      default: null,
+    },
+    providerNotes: {
+      type: String,
+      trim: true,
+      maxlength: 2000,
+      default: "",
+    },
+    settlementReference: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    settlementAmount: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    settledAt: {
+      type: Date,
+      default: null,
+    },
     paidAt: {
       type: Date,
       default: null,
