@@ -27,6 +27,21 @@ const userSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    whatsappAccount: {
+      userId: {
+        type: String,
+        trim: true,
+        default: null,
+      },
+      linkedAt: {
+        type: Date,
+        default: null,
+      },
+      isVerified: {
+        type: Boolean,
+        default: false,
+      },
+    },
     role: {
       type: String,
       enum: [
@@ -53,5 +68,16 @@ const userSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+userSchema.index(
+  { "whatsappAccount.userId": 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      "whatsappAccount.userId": { $type: "string" },
+    },
+  },
+);
+
 const User = mongoose.model("User", userSchema);
+
 export default User;

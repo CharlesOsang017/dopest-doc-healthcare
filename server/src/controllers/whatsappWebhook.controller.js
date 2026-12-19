@@ -1,6 +1,9 @@
 import crypto from "crypto";
 import whatsappConfig from "../config/whatsapp.js";
+import { sendWhatsAppTextMessage } from "../services/whatsapp.service.js";
+import { processWhatsAppMessage } from "../services/whatsappChatbot.service.js";
 
+// Verify Meta webhook subscription.
 export const verifyWhatsAppWebhook = (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];
@@ -18,6 +21,7 @@ export const verifyWhatsAppWebhook = (req, res) => {
   return res.sendStatus(403);
 };
 
+// Receive and process incoming WhatsApp events.
 export const receiveWhatsAppWebhook = (req, res) => {
   const signature = req.get("x-hub-signature-256");
 
@@ -56,6 +60,7 @@ export const receiveWhatsAppWebhook = (req, res) => {
 
       const value = change.value || {};
 
+      // Process incoming messages.
       for (const message of value.messages || []) {
         const contact = (value.contacts || []).find(
           (item) =>
@@ -81,8 +86,19 @@ export const receiveWhatsAppWebhook = (req, res) => {
           messageText,
           timestamp: message.timestamp,
         });
+
+        // Pass incoming text messages to the chatbot.
+        if (message.type === "text" && senderId && messageText) {
+          processWhatsAppMessage(senderId, messageText).catch((error) => {
+            console.error("WhatsApp chatbot processing error:", {
+              senderId,
+              message: error.message,
+            });
+          });
+        }
       }
 
+      // Process WhatsApp delivery status updates.
       for (const status of value.statuses || []) {
         console.log("WhatsApp message status:", {
           messageId: status.id,
@@ -94,4 +110,26 @@ export const receiveWhatsAppWebhook = (req, res) => {
   }
 
   return res.sendStatus(200);
+};
+
+// Temporary protected endpoint for testing outgoing messages.
+export const testWhatsAppMessage = async (req, res) => {
+  try {
+    const { to, message } = req.body;
+
+    const result = await sendWhatsAppTextMessage(to, message);
+
+    return res.status(200).json({
+      success: true,
+      message: "WhatsApp message sent successfully.",
+      result,
+    });
+  } catch (error) {
+    console.error("WhatsApp test message error:", error);
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || "Failed to send WhatsApp message.",
+    });
+  }
 };
