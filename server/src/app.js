@@ -36,6 +36,7 @@ import patientInsurancePolicyRoutes from "./routes/patientInsurancePolicy.route.
 import insurancePolicyRenewalRoutes from "./routes/insurancePolicyRenewal.route.js";
 import insuranceClaimRoutes from "./routes/insuranceClaim.route.js";
 import whatsappWebhookRoutes from "./routes/whatsappWebhook.route.js";
+import smsRoutes from "./routes/sms.route.js";
 
 const app = express();
 
@@ -96,5 +97,6 @@ app.use("/api/v1/patient-insurance-policies", patientInsurancePolicyRoutes);
 app.use("/api/v1/insurance-policy-renewals", insurancePolicyRenewalRoutes);
 app.use("/api/v1/insurance-claims", insuranceClaimRoutes);
 app.use("/api/v1/whatsapp", whatsappWebhookRoutes);
+app.use("/api/v1/sms", smsRoutes);
 
 export default app;
