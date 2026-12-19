@@ -6,6 +6,7 @@ import ChemistProfile from "../models/chemistProfile.model.js";
 import PharmacyOrder from "../models/pharmacyOrder.model.js";
 import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
 import PharmacyOrderAudit from "../models/pharmacyOrderAudit.model.js";
+import Prescription from "../models/prescription.model.js";
 
 const createOrderError = (status, message) => {
   const error = new Error(message);

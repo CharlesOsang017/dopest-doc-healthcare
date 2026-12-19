@@ -1,4 +1,4 @@
-import dotenv from "dotenv";
+import "dotenv/config";
 import { createServer } from "http";
 import { Server } from "socket.io";
 
@@ -10,8 +10,6 @@ import Message from "./models/message.model.js";
 import Notification from "./models/notification.model.js";
 import CallSession from "./models/callSession.model.js";
 import expireInsurancePolicies from "./services/insurancePolicyExpiration.service.js";
-
-dotenv.config();
 
 const port = process.env.PORT || 8000;
 
