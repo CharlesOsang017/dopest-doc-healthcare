@@ -48,6 +48,7 @@ const userSchema = new mongoose.Schema(
         "patient",
         "doctor",
         "hospital",
+        "staff",
         "supplier",
         "chemist",
         "admin",

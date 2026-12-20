@@ -39,6 +39,9 @@ import whatsappWebhookRoutes from "./routes/whatsappWebhook.route.js";
 import smsRoutes from "./routes/sms.route.js";
 import hospitalProfileRoutes from "./routes/hospitalProfile.route.js";
 import hospitalProcurementRoutes from "./routes/hospitalProcurement.route.js";
+import hospitalDepartmentRoutes from "./routes/hospitalDepartment.route.js";
+import hospitalDepartmentMemberRoutes from "./routes/hospitalDepartmentMember.route.js";
+import hospitalStaffRoutes from "./routes/hospitalStaff.route.js";
 
 const app = express();
 
@@ -69,6 +72,8 @@ app.use("/api/v1/patient-profile", patientProfileRoutes);
 app.use("/api/v1/doctor-profile", doctorProfileRoutes);
 app.use("/api/v1/hospital-profiles", hospitalProfileRoutes);
 app.use("/api/v1/hospital-procurement", hospitalProcurementRoutes);
+app.use("/api/v1/hospital-departments", hospitalDepartmentRoutes);
+app.use("/api/v1/hospital-department-members", hospitalDepartmentMemberRoutes);
 app.use("/api/v1/doctor-availability", doctorAvailabilityRoutes);
 app.use("/api/v1/appointments", appointmentRoutes);
 app.use("/api/v1/medical-records", medicalRecordRoutes);
@@ -102,5 +107,6 @@ app.use("/api/v1/insurance-policy-renewals", insurancePolicyRenewalRoutes);
 app.use("/api/v1/insurance-claims", insuranceClaimRoutes);
 app.use("/api/v1/whatsapp", whatsappWebhookRoutes);
 app.use("/api/v1/sms", smsRoutes);
+app.use("/api/v1/hospital-staff", hospitalStaffRoutes);
 
 export default app;

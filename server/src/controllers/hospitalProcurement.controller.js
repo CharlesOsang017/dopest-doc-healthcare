@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import crypto from "crypto";
 import { z } from "zod";
 import HospitalProfile from "../models/hospitalProfile.model.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
@@ -8,6 +9,7 @@ import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
 import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
 import { createHospitalProcurementOrder } from "../services/hospitalProcurement.service.js";
 import { getHospitalProcurementAnalytics } from "../services/hospitalProcurementAnalytics.service.js";
+import { getHospitalProcurementAccess } from "../services/hospitalProcurementAccess.service.js";
 
 const createProcurementError = (status, message) => {
   const error = new Error(message);
@@ -109,10 +111,8 @@ const isChemist = (req, res) => {
 
 export const createHospitalProcurementOrderController = async (req, res) => {
   try {
-    if (!isHospital(req, res)) return;
-
     const order = await createHospitalProcurementOrder({
-      hospitalUserId: req.user._id,
+      user: req.user,
       orderData: req.body,
     });
 
@@ -134,24 +134,22 @@ export const createHospitalProcurementOrderController = async (req, res) => {
 
 export const getMyHospitalProcurementOrders = async (req, res) => {
   try {
-    if (!isHospital(req, res)) return;
-
-    const hospital = await HospitalProfile.findOne({
-      user: req.user._id,
-    }).select("_id");
-
-    if (!hospital) {
-      return res.status(404).json({
-        success: false,
-        message: "Hospital profile not found.",
-      });
-    }
+    const access = await getHospitalProcurementAccess({
+      user: req.user,
+      permission: "canViewOrders",
+    });
 
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
     const skip = (page - 1) * limit;
 
-    const filter = { hospital: hospital._id };
+    const filter = {
+      hospital: access.hospitalId,
+    };
+
+    if (!access.isHospitalOwner) {
+      filter.department = { $in: access.departmentIds };
+    }
 
     if (req.query.status) {
       filter.status = req.query.status;
@@ -159,6 +157,7 @@ export const getMyHospitalProcurementOrders = async (req, res) => {
 
     const [orders, total] = await Promise.all([
       HospitalProcurementOrder.find(filter)
+        .populate("department", "departmentName departmentCode")
         .populate("pharmacy", "pharmacyName phone email address")
         .populate(
           "items.medicine",
@@ -185,9 +184,10 @@ export const getMyHospitalProcurementOrders = async (req, res) => {
   } catch (error) {
     console.error("Get hospital procurement orders error:", error);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to retrieve hospital procurement orders.",
+      message:
+        error.message || "Failed to retrieve hospital procurement orders.",
     });
   }
 };
@@ -760,8 +760,6 @@ export const cancelHospitalProcurementOrder = async (req, res) => {
   const session = await mongoose.startSession();
 
   try {
-    if (!isHospital(req, res)) return;
-
     const { orderId } = req.params;
 
     if (!mongoose.Types.ObjectId.isValid(orderId)) {
@@ -786,25 +784,28 @@ export const cancelHospitalProcurementOrder = async (req, res) => {
       });
     }
 
-    const hospital = await HospitalProfile.findOne({
-      user: req.user._id,
-    }).select("_id");
-
-    if (!hospital) {
-      return res.status(404).json({
-        success: false,
-        message: "Hospital profile not found.",
-      });
-    }
+    const access = await getHospitalProcurementAccess({
+      user: req.user,
+      permission: "canCreateOrders",
+    });
 
     let cancelledOrder;
     let failure = null;
 
     await session.withTransaction(async () => {
-      const order = await HospitalProcurementOrder.findOne({
+      const orderFilter = {
         _id: orderId,
-        hospital: hospital._id,
-      }).session(session);
+        hospital: access.hospitalId,
+      };
+
+      if (!access.isHospitalOwner) {
+        orderFilter.department = {
+          $in: access.departmentIds,
+        };
+      }
+
+      const order =
+        await HospitalProcurementOrder.findOne(orderFilter).session(session);
 
       if (!order) {
         failure = {
@@ -829,12 +830,20 @@ export const cancelHospitalProcurementOrder = async (req, res) => {
         session,
       });
 
+      const updateFilter = {
+        _id: order._id,
+        hospital: access.hospitalId,
+        status: "pending",
+      };
+
+      if (!access.isHospitalOwner) {
+        updateFilter.department = {
+          $in: access.departmentIds,
+        };
+      }
+
       const updatedOrder = await HospitalProcurementOrder.findOneAndUpdate(
-        {
-          _id: order._id,
-          hospital: hospital._id,
-          status: "pending",
-        },
+        updateFilter,
         {
           $set: {
             status: "cancelled",
@@ -879,25 +888,9 @@ export const cancelHospitalProcurementOrder = async (req, res) => {
       });
     }
 
-    await cancelledOrder.populate([
-      {
-        path: "hospital",
-        select: "hospitalName registrationNumber phone email address",
-      },
-      {
-        path: "pharmacy",
-        select: "pharmacyName phone email address",
-      },
-      {
-        path: "items.medicine",
-        select: "medicineName genericName brandName strength dosageForm image",
-      },
-    ]);
-
     return res.status(200).json({
       success: true,
-      message:
-        "Hospital procurement order cancelled successfully. Reserved stock has been restored.",
+      message: "Hospital procurement order cancelled successfully.",
       order: cancelledOrder,
     });
   } catch (error) {
@@ -925,19 +918,17 @@ export const getHospitalProcurementOrderDetails = async (req, res) => {
 
     let filter = { _id: orderId };
 
-    if (req.user.role === "hospital") {
-      const hospital = await HospitalProfile.findOne({
-        user: req.user._id,
-      }).select("_id");
+    if (["hospital", "staff"].includes(req.user.role)) {
+      const access = await getHospitalProcurementAccess({
+        user: req.user,
+        permission: "canViewOrders",
+      });
 
-      if (!hospital) {
-        return res.status(404).json({
-          success: false,
-          message: "Hospital profile not found.",
-        });
+      filter.hospital = access.hospitalId;
+
+      if (!access.isHospitalOwner) {
+        filter.department = { $in: access.departmentIds };
       }
-
-      filter.hospital = hospital._id;
     } else if (req.user.role === "chemist") {
       const pharmacy = await ChemistProfile.findOne({
         user: req.user._id,
@@ -963,6 +954,7 @@ export const getHospitalProcurementOrderDetails = async (req, res) => {
         "hospital",
         "hospitalName registrationNumber phone email address",
       )
+      .populate("department", "departmentName departmentCode")
       .populate("pharmacy", "pharmacyName phone email address")
       .populate(
         "items.medicine",
@@ -983,9 +975,9 @@ export const getHospitalProcurementOrderDetails = async (req, res) => {
   } catch (error) {
     console.error("Get hospital procurement order details error:", error);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to retrieve procurement order details.",
+      message: error.message || "Failed to retrieve procurement order details.",
     });
   }
 };
@@ -1003,19 +995,17 @@ export const getHospitalProcurementAuditHistory = async (req, res) => {
 
     let filter = { _id: orderId };
 
-    if (req.user.role === "hospital") {
-      const hospital = await HospitalProfile.findOne({
-        user: req.user._id,
-      }).select("_id");
+    if (["hospital", "staff"].includes(req.user.role)) {
+      const access = await getHospitalProcurementAccess({
+        user: req.user,
+        permission: "canViewOrders",
+      });
 
-      if (!hospital) {
-        return res.status(404).json({
-          success: false,
-          message: "Hospital profile not found.",
-        });
+      filter.hospital = access.hospitalId;
+
+      if (!access.isHospitalOwner) {
+        filter.department = { $in: access.departmentIds };
       }
-
-      filter.hospital = hospital._id;
     } else if (req.user.role === "chemist") {
       const pharmacy = await ChemistProfile.findOne({
         user: req.user._id,
@@ -1060,9 +1050,9 @@ export const getHospitalProcurementAuditHistory = async (req, res) => {
   } catch (error) {
     console.error("Get hospital procurement audit history error:", error);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to retrieve procurement audit history.",
+      message: error.message || "Failed to retrieve procurement audit history.",
     });
   }
 };

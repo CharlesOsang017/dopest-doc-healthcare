@@ -8,6 +8,7 @@ import HospitalProcurementAudit from "../models/hospitalProcurementAudit.model.j
 import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
 import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
+import { getHospitalProcurementAccess } from "./hospitalProcurementAccess.service.js";
 
 const createProcurementError = (status, message, errors = null) => {
   const error = new Error(message);
@@ -20,12 +21,12 @@ const createProcurementError = (status, message, errors = null) => {
   return error;
 };
 
-export const createHospitalProcurementOrder = async ({
-  hospitalUserId,
-  orderData,
-}) => {
-  if (!hospitalUserId) {
-    throw createProcurementError(400, "Hospital identification is required.");
+export const createHospitalProcurementOrder = async ({ user, orderData }) => {
+  if (!user?._id) {
+    throw createProcurementError(
+      401,
+      "Authenticated user identification is required.",
+    );
   }
 
   const validation = createHospitalProcurementOrderSchema.safeParse(orderData);
@@ -52,8 +53,14 @@ export const createHospitalProcurementOrder = async ({
 
   try {
     await session.withTransaction(async () => {
+      const access = await getHospitalProcurementAccess({
+        user,
+        departmentId,
+        permission: "canCreateOrders",
+      });
+
       const hospital = await HospitalProfile.findOne({
-        user: hospitalUserId,
+        _id: access.hospitalId,
         licenseVerificationStatus: "verified",
       }).session(session);
 
@@ -79,13 +86,11 @@ export const createHospitalProcurementOrder = async ({
             "The selected department was not found, is inactive, or does not belong to your hospital.",
           );
         }
-
-        if (!department.purchasingPermissions.canCreateOrders) {
-          throw createProcurementError(
-            403,
-            "This department does not have permission to create procurement orders.",
-          );
-        }
+      } else if (!access.isHospitalOwner) {
+        throw createProcurementError(
+          403,
+          "Hospital staff must select an authorized department when creating procurement orders.",
+        );
       }
 
       const pharmacy = await ChemistProfile.findOne({
@@ -197,7 +202,7 @@ export const createHospitalProcurementOrder = async ({
             {
               pharmacy: pharmacyId,
               medicine: medicine._id,
-              performedBy: hospitalUserId,
+              performedBy: user._id,
               movementType: "stock-out",
               quantity: requestedItem.quantity,
               previousStock,
@@ -238,7 +243,7 @@ export const createHospitalProcurementOrder = async ({
         [
           {
             order: order._id,
-            performedBy: hospitalUserId,
+            performedBy: user._id,
             action: "created",
             previousStatus: null,
             newStatus: "pending",
