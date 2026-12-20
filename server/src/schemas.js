@@ -858,3 +858,65 @@ export const reviewInsuranceClaimSchema = z
       path: ["approvedAmount"],
     },
   );
+
+export const createHospitalProfileSchema = z
+  .object({
+    hospitalName: z.string().trim().min(2).max(200),
+    registrationNumber: z.string().trim().min(2).max(100),
+    hospitalType: z.enum([
+      "public",
+      "private",
+      "faith-based",
+      "ngo",
+      "specialized",
+      "other",
+    ]),
+    contactPerson: z.string().trim().min(2).max(150),
+    phone: z
+      .string()
+      .trim()
+      .regex(/^(?:\+?254|0)?[17]\d{8}$/, "Enter a valid Kenyan phone number."),
+    email: z.string().trim().email().toLowerCase(),
+    address: z
+      .object({
+        street: z.string().trim().min(2).max(200),
+        city: z.string().trim().min(2).max(100),
+        county: z.string().trim().min(2).max(100),
+        country: z.string().trim().min(2).max(100).optional().default("Kenya"),
+      })
+      .strict(),
+    website: z.string().trim().max(300).optional().default(""),
+    description: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict();
+
+export const updateHospitalProfileSchema = z
+  .object({
+    hospitalName: z.string().trim().min(2).max(200).optional(),
+    registrationNumber: z.string().trim().min(2).max(100).optional(),
+    hospitalType: z
+      .enum(["public", "private", "faith-based", "ngo", "specialized", "other"])
+      .optional(),
+    contactPerson: z.string().trim().min(2).max(150).optional(),
+    phone: z
+      .string()
+      .trim()
+      .regex(/^(?:\+?254|0)?[17]\d{8}$/)
+      .optional(),
+    email: z.string().trim().email().toLowerCase().optional(),
+    address: z
+      .object({
+        street: z.string().trim().min(2).max(200).optional(),
+        city: z.string().trim().min(2).max(100).optional(),
+        county: z.string().trim().min(2).max(100).optional(),
+        country: z.string().trim().min(2).max(100).optional(),
+      })
+      .strict()
+      .optional(),
+    website: z.string().trim().max(300).optional(),
+    description: z.string().trim().max(2000).optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided for an update.",
+  });
