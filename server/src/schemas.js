@@ -920,3 +920,58 @@ export const updateHospitalProfileSchema = z
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field must be provided for an update.",
   });
+
+export const createHospitalProcurementOrderSchema = z
+  .object({
+    pharmacyId: z
+      .string()
+      .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+        message: "Invalid pharmacy ID.",
+      }),
+
+    items: z
+      .array(
+        z
+          .object({
+            medicineId: z
+              .string()
+              .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+                message: "Invalid medicine ID.",
+              }),
+
+            quantity: z.number().int().min(1).max(100000),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(100),
+
+    deliveryAddress: z
+      .object({
+        recipientName: z.string().trim().min(2).max(150),
+        phone: z.string().trim().min(9).max(30),
+        street: z.string().trim().min(2).max(200),
+        city: z.string().trim().min(2).max(100),
+        county: z.string().trim().min(2).max(100),
+        country: z.string().trim().min(2).max(100).optional().default("Kenya"),
+        deliveryInstructions: z
+          .string()
+          .trim()
+          .max(1000)
+          .optional()
+          .default(""),
+      })
+      .strict(),
+
+    notes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      new Set(data.items.map((item) => item.medicineId)).size ===
+      data.items.length,
+    {
+      message: "Duplicate medicines are not allowed in one order.",
+      path: ["items"],
+    },
+  );

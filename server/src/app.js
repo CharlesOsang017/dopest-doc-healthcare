@@ -38,6 +38,7 @@ import insuranceClaimRoutes from "./routes/insuranceClaim.route.js";
 import whatsappWebhookRoutes from "./routes/whatsappWebhook.route.js";
 import smsRoutes from "./routes/sms.route.js";
 import hospitalProfileRoutes from "./routes/hospitalProfile.route.js";
+import hospitalProcurementRoutes from "./routes/hospitalProcurement.route.js";
 
 const app = express();
 
@@ -67,6 +68,7 @@ app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/patient-profile", patientProfileRoutes);
 app.use("/api/v1/doctor-profile", doctorProfileRoutes);
 app.use("/api/v1/hospital-profiles", hospitalProfileRoutes);
+app.use("/api/v1/hospital-procurement", hospitalProcurementRoutes);
 app.use("/api/v1/doctor-availability", doctorAvailabilityRoutes);
 app.use("/api/v1/appointments", appointmentRoutes);
 app.use("/api/v1/medical-records", medicalRecordRoutes);
