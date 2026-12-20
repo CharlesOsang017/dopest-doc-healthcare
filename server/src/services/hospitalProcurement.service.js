@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import crypto from "crypto";
 import { createHospitalProcurementOrderSchema } from "../schemas.js";
 import HospitalProfile from "../models/hospitalProfile.model.js";
+import HospitalDepartment from "../models/hospitalDepartment.model.js";
 import HospitalProcurementOrder from "../models/hospitalProcurementOrder.model.js";
 import HospitalProcurementAudit from "../models/hospitalProcurementAudit.model.js";
 import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
@@ -37,7 +38,8 @@ export const createHospitalProcurementOrder = async ({
     );
   }
 
-  const { pharmacyId, items, deliveryAddress, notes } = validation.data;
+  const { pharmacyId, departmentId, items, deliveryAddress, notes } =
+    validation.data;
 
   const orderNumber = `HPO-${Date.now()}-${crypto
     .randomBytes(3)
@@ -60,6 +62,30 @@ export const createHospitalProcurementOrder = async ({
           403,
           "Your hospital profile must be verified before placing procurement orders.",
         );
+      }
+
+      let department = null;
+
+      if (departmentId) {
+        department = await HospitalDepartment.findOne({
+          _id: departmentId,
+          hospital: hospital._id,
+          isActive: true,
+        }).session(session);
+
+        if (!department) {
+          throw createProcurementError(
+            404,
+            "The selected department was not found, is inactive, or does not belong to your hospital.",
+          );
+        }
+
+        if (!department.purchasingPermissions.canCreateOrders) {
+          throw createProcurementError(
+            403,
+            "This department does not have permission to create procurement orders.",
+          );
+        }
       }
 
       const pharmacy = await ChemistProfile.findOne({
@@ -192,6 +218,7 @@ export const createHospitalProcurementOrder = async ({
           {
             orderNumber,
             hospital: hospital._id,
+            department: department?._id || null,
             pharmacy: pharmacyId,
             items: orderItems,
             subtotal,
@@ -215,7 +242,9 @@ export const createHospitalProcurementOrder = async ({
             action: "created",
             previousStatus: null,
             newStatus: "pending",
-            notes: "Hospital procurement order created successfully.",
+            notes: department
+              ? `Procurement order created for ${department.departmentName}.`
+              : "Hospital procurement order created successfully.",
           },
         ],
         { session },
@@ -228,6 +257,10 @@ export const createHospitalProcurementOrder = async ({
       {
         path: "hospital",
         select: "hospitalName registrationNumber phone email address",
+      },
+      {
+        path: "department",
+        select: "departmentName departmentCode",
       },
       {
         path: "pharmacy",

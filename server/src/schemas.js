@@ -929,6 +929,13 @@ export const createHospitalProcurementOrderSchema = z
         message: "Invalid pharmacy ID.",
       }),
 
+    departmentId: z
+      .string()
+      .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+        message: "Invalid hospital department ID.",
+      })
+      .optional(),
+
     items: z
       .array(
         z

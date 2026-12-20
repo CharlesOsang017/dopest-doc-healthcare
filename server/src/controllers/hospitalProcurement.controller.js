@@ -7,7 +7,7 @@ import HospitalProcurementAudit from "../models/hospitalProcurementAudit.model.j
 import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
 import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
 import { createHospitalProcurementOrder } from "../services/hospitalProcurement.service.js";
-import crypto from "crypto";
+import { getHospitalProcurementAnalytics } from "../services/hospitalProcurementAnalytics.service.js";
 
 const createProcurementError = (status, message) => {
   const error = new Error(message);
@@ -1063,6 +1063,63 @@ export const getHospitalProcurementAuditHistory = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve procurement audit history.",
+    });
+  }
+};
+
+export const getHospitalProcurementAnalyticsReport = async (req, res) => {
+  try {
+    if (req.user.role !== "hospital") {
+      return res.status(403).json({
+        success: false,
+        message: "Only hospitals can view procurement analytics.",
+      });
+    }
+
+    const { startDate, endDate } = req.query;
+
+    const isValidDate = (value) =>
+      !Number.isNaN(Date.parse(value)) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+      new Date(value).toISOString().slice(0, 10) === value;
+
+    if (startDate && !isValidDate(startDate)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid startDate. Use YYYY-MM-DD.",
+      });
+    }
+
+    if (endDate && !isValidDate(endDate)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid endDate. Use YYYY-MM-DD.",
+      });
+    }
+
+    if (startDate && endDate && startDate > endDate) {
+      return res.status(400).json({
+        success: false,
+        message: "startDate cannot be later than endDate.",
+      });
+    }
+
+    const analytics = await getHospitalProcurementAnalytics({
+      hospitalUserId: req.user._id,
+      startDate,
+      endDate,
+    });
+
+    return res.status(200).json({
+      success: true,
+      analytics,
+    });
+  } catch (error) {
+    console.error("Hospital procurement analytics error:", error);
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || "Failed to retrieve procurement analytics.",
     });
   }
 };

@@ -75,6 +75,13 @@ const hospitalProcurementOrderSchema = new mongoose.Schema(
       index: true,
     },
 
+    department: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "HospitalDepartment",
+      default: null,
+      index: true,
+    },
+
     pharmacy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "ChemistProfile",
