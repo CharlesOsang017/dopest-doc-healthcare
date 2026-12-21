@@ -41,6 +41,7 @@ import hospitalProfileRoutes from "./routes/hospitalProfile.route.js";
 import hospitalProcurementRoutes from "./routes/hospitalProcurement.route.js";
 import hospitalDepartmentRoutes from "./routes/hospitalDepartment.route.js";
 import hospitalDepartmentMemberRoutes from "./routes/hospitalDepartmentMember.route.js";
+import hospitalProcurementBudgetRoutes from "./routes/hospitalProcurementBudget.route.js";
 import hospitalStaffRoutes from "./routes/hospitalStaff.route.js";
 import supplierProfileRoutes from "./routes/supplierProfile.route.js";
 import hospitalRFQRoutes from "./routes/hospitalRFQ.route.js";
@@ -73,6 +74,10 @@ app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/patient-profile", patientProfileRoutes);
 app.use("/api/v1/doctor-profile", doctorProfileRoutes);
 app.use("/api/v1/hospital-profiles", hospitalProfileRoutes);
+app.use(
+  "/api/v1/hospital-procurement/budgets",
+  hospitalProcurementBudgetRoutes,
+);
 app.use("/api/v1/hospital-procurement", hospitalProcurementRoutes);
 app.use("/api/v1/hospital-departments", hospitalDepartmentRoutes);
 app.use("/api/v1/hospital-department-members", hospitalDepartmentMemberRoutes);
