@@ -31,7 +31,13 @@ const validPermissions = (permissions) => {
     return false;
   }
 
-  const allowed = ["canCreateOrders", "canApproveOrders", "canViewOrders"];
+  const allowed = [
+    "canCreateOrders",
+    "canApproveOrders",
+    "canViewOrders",
+    "canViewInventory",
+    "canManageInventory",
+  ];
 
   return Object.entries(permissions).every(
     ([key, value]) => allowed.includes(key) && typeof value === "boolean",
@@ -127,6 +133,8 @@ export const assignHospitalDepartmentMember = async (req, res) => {
         canCreateOrders: permissions?.canCreateOrders ?? false,
         canApproveOrders: permissions?.canApproveOrders ?? false,
         canViewOrders: permissions?.canViewOrders ?? true,
+        canViewInventory: permissions?.canViewInventory ?? false,
+        canManageInventory: permissions?.canManageInventory ?? false,
       },
       assignedBy: req.user._id,
     });

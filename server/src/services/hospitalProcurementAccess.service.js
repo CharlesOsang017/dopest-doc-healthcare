@@ -23,6 +23,8 @@ export const getHospitalProcurementAccess = async ({
     "canCreateOrders",
     "canApproveOrders",
     "canViewOrders",
+    "canViewInventory",
+    "canManageInventory",
   ];
 
   if (!allowedPermissions.includes(permission)) {

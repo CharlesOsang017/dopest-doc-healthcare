@@ -78,6 +78,22 @@ const pharmacyMedicineSchema = new mongoose.Schema(
       default: 0,
     },
 
+    lowStockThreshold: {
+      type: Number,
+      min: 0,
+      default: 10,
+    },
+
+    reorderQuantity: {
+      type: Number,
+      min: 1,
+      default: 20,
+    },
+
+    autoReorderEnabled: {
+      type: Boolean,
+      default: true,
+    },
     requiresPrescription: {
       type: Boolean,
       default: false,

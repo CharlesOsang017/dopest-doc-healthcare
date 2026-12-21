@@ -388,6 +388,11 @@ export const medicineSchema = z.object({
   packSize: z.string().trim().max(100).optional(),
   price: z.number().min(0),
   stockQuantity: z.number().int().min(0),
+
+  lowStockThreshold: z.number().int().min(0).max(1000000).optional(),
+  reorderQuantity: z.number().int().positive().max(1000000).optional(),
+  autoReorderEnabled: z.boolean().optional(),
+
   requiresPrescription: z.boolean().optional(),
   manufacturer: z.string().trim().max(200).optional(),
   expiryDate: z.coerce.date().nullable().optional(),

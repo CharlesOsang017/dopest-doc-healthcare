@@ -52,6 +52,15 @@ const hospitalDepartmentSchema = new mongoose.Schema(
         type: Boolean,
         default: true,
       },
+      canViewInventory: {
+        type: Boolean,
+        default: false,
+      },
+
+      canManageInventory: {
+        type: Boolean,
+        default: false,
+      },
     },
 
     isActive: {
