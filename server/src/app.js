@@ -42,6 +42,7 @@ import hospitalProcurementRoutes from "./routes/hospitalProcurement.route.js";
 import hospitalDepartmentRoutes from "./routes/hospitalDepartment.route.js";
 import hospitalDepartmentMemberRoutes from "./routes/hospitalDepartmentMember.route.js";
 import hospitalStaffRoutes from "./routes/hospitalStaff.route.js";
+import supplierProfileRoutes from "./routes/supplierProfile.route.js";
 
 const app = express();
 
@@ -82,6 +83,7 @@ app.use("/api/v1/laboratory-profiles", laboratoryProfileRoutes);
 app.use("/api/v1/laboratory-tests", laboratoryTestRoutes);
 app.use("/api/v1/laboratory-orders", laboratoryOrderRoutes);
 app.use("/api/v1/chemist-profiles", chemistProfileRoutes);
+app.use("/api/v1/supplier-profiles", supplierProfileRoutes);
 app.use("/api/v1/pharmacy-medicines", pharmacyMedicineRoutes);
 app.use("/api/v1/pharmacy-inventory", pharmacyInventoryRoutes);
 app.use("/api/v1/pharmacy-orders", pharmacyOrderRoutes);

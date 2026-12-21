@@ -982,3 +982,25 @@ export const createHospitalProcurementOrderSchema = z
       path: ["items"],
     },
   );
+
+export const createSupplierProfileSchema = z.object({
+  businessName: z.string().trim().min(2).max(200),
+  registrationNumber: z.string().trim().min(2).max(100),
+  taxIdentificationNumber: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .or(z.literal("")),
+  contactPerson: z.string().trim().min(2).max(150),
+  phone: z.string().trim().min(5).max(30),
+  email: z.string().trim().email().max(150),
+  address: addressSchema.optional(),
+  productCategories: z
+    .array(z.string().trim().min(1).max(100))
+    .max(50)
+    .optional(),
+  description: z.string().trim().max(2000).optional(),
+  website: z.string().trim().max(500).optional(),
+  licenseNumber: z.string().trim().max(100).optional(),
+});
