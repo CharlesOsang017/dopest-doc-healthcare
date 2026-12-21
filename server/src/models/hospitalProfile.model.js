@@ -116,8 +116,6 @@ const hospitalProfileSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-hospitalProfileSchema.index({ user: 1 }, { unique: true });
-hospitalProfileSchema.index({ registrationNumber: 1 }, { unique: true });
 hospitalProfileSchema.index({ licenseVerificationStatus: 1 });
 
 const HospitalProfile = mongoose.model(

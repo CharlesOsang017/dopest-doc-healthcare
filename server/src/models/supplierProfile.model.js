@@ -125,8 +125,6 @@ const supplierProfileSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-supplierProfileSchema.index({ user: 1 }, { unique: true });
-supplierProfileSchema.index({ registrationNumber: 1 }, { unique: true });
 supplierProfileSchema.index({
   verificationStatus: 1,
   isAcceptingQuotations: 1,

@@ -6,7 +6,6 @@ const InsurancePolicyRenewalSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "PatientInsurancePolicy",
       required: true,
-      index: true,
     },
     patient: {
       type: mongoose.Schema.Types.ObjectId,

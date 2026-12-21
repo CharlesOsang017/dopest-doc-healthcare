@@ -7,49 +7,41 @@ const hospitalProcurementItemSchema = new mongoose.Schema(
       ref: "PharmacyMedicine",
       required: true,
     },
-
     medicineName: {
       type: String,
       required: true,
       trim: true,
     },
-
     genericName: {
       type: String,
       trim: true,
       default: "",
     },
-
     brandName: {
       type: String,
       trim: true,
       default: "",
     },
-
     strength: {
       type: String,
       trim: true,
       default: "",
     },
-
     dosageForm: {
       type: String,
       trim: true,
       default: "",
     },
-
     quantity: {
       type: Number,
       required: true,
       min: 1,
     },
-
     unitPrice: {
       type: Number,
       required: true,
       min: 0,
     },
-
     subtotal: {
       type: Number,
       required: true,
@@ -67,28 +59,24 @@ const hospitalProcurementOrderSchema = new mongoose.Schema(
       unique: true,
       trim: true,
     },
-
     hospital: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "HospitalProfile",
       required: true,
       index: true,
     },
-
     department: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "HospitalDepartment",
       default: null,
       index: true,
     },
-
     pharmacy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "ChemistProfile",
       required: true,
       index: true,
     },
-
     items: {
       type: [hospitalProcurementItemSchema],
       required: true,
@@ -97,30 +85,25 @@ const hospitalProcurementOrderSchema = new mongoose.Schema(
         message: "A procurement order must contain at least one item.",
       },
     },
-
     subtotal: {
       type: Number,
       required: true,
       min: 0,
     },
-
     deliveryFee: {
       type: Number,
       default: 0,
       min: 0,
     },
-
     totalAmount: {
       type: Number,
       required: true,
       min: 0,
     },
-
     currency: {
       type: String,
       default: "KES",
     },
-
     status: {
       type: String,
       enum: [
@@ -136,19 +119,16 @@ const hospitalProcurementOrderSchema = new mongoose.Schema(
       default: "pending",
       index: true,
     },
-
     paymentStatus: {
       type: String,
       enum: ["pending", "paid", "failed", "refunded"],
       default: "pending",
     },
-
     paymentReference: {
       type: String,
       trim: true,
       default: "",
     },
-
     deliveryAddress: {
       recipientName: { type: String, trim: true, default: "" },
       phone: { type: String, trim: true, default: "" },
@@ -158,61 +138,51 @@ const hospitalProcurementOrderSchema = new mongoose.Schema(
       country: { type: String, trim: true, default: "Kenya" },
       deliveryInstructions: { type: String, trim: true, default: "" },
     },
-
     notes: {
       type: String,
       trim: true,
       maxlength: 2000,
       default: "",
     },
-
     rejectionReason: {
       type: String,
       trim: true,
       maxlength: 1000,
       default: "",
     },
-
     cancellationReason: {
       type: String,
       trim: true,
       maxlength: 1000,
       default: "",
     },
-
     acceptedAt: {
       type: Date,
       default: null,
     },
-
     dispatchedAt: {
       type: Date,
       default: null,
     },
-
     deliveredAt: {
       type: Date,
       default: null,
     },
-
     trackingNumber: {
       type: String,
       trim: true,
       default: "",
     },
-
     courierName: {
       type: String,
       trim: true,
       default: "",
     },
-
     courierTrackingNumber: {
       type: String,
       trim: true,
       default: "",
     },
-
     trackingUrl: {
       type: String,
       trim: true,
@@ -232,13 +202,6 @@ hospitalProcurementOrderSchema.index({
   status: 1,
   createdAt: -1,
 });
-
-hospitalProcurementOrderSchema.index(
-  {
-    orderNumber: 1,
-  },
-  { unique: true },
-);
 
 const HospitalProcurementOrder = mongoose.model(
   "HospitalProcurementOrder",

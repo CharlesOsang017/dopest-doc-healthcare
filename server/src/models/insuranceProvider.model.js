@@ -63,7 +63,6 @@ const insuranceProviderSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-insuranceProviderSchema.index({ name: 1 });
 insuranceProviderSchema.index({ isActive: 1 });
 
 const InsuranceProvider = mongoose.model(

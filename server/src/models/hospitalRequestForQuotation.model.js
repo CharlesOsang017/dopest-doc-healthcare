@@ -213,8 +213,6 @@ hospitalRequestForQuotationSchema.index({
   closingAt: 1,
 });
 
-hospitalRequestForQuotationSchema.index({ rfqNumber: 1 }, { unique: true });
-
 const HospitalRequestForQuotation = mongoose.model(
   "HospitalRequestForQuotation",
   hospitalRequestForQuotationSchema,
