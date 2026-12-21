@@ -1004,3 +1004,152 @@ export const createSupplierProfileSchema = z.object({
   website: z.string().trim().max(500).optional(),
   licenseNumber: z.string().trim().max(100).optional(),
 });
+
+export const createHospitalRFQSchema = z
+  .object({
+    departmentId: z
+      .string()
+      .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+        message: "Invalid hospital department ID.",
+      })
+      .optional(),
+
+    title: z.string().trim().min(3).max(200),
+
+    description: z.string().trim().max(3000).optional().default(""),
+
+    items: z
+      .array(
+        z
+          .object({
+            medicineId: z
+              .string()
+              .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+                message: "Invalid medicine ID.",
+              })
+              .optional(),
+
+            medicineName: z.string().trim().min(2).max(200),
+            genericName: z.string().trim().max(200).optional().default(""),
+            brandName: z.string().trim().max(200).optional().default(""),
+            strength: z.string().trim().max(100).optional().default(""),
+            dosageForm: z.string().trim().max(100).optional().default(""),
+            manufacturer: z.string().trim().max(200).optional().default(""),
+            packSize: z.string().trim().max(100).optional().default(""),
+            quantity: z.number().int().min(1).max(100000),
+            specifications: z.string().trim().max(2000).optional().default(""),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(100),
+
+    currency: z.string().trim().length(3).optional().default("KES"),
+
+    deliveryAddress: z
+      .object({
+        street: z.string().trim().max(200).optional().default(""),
+        city: z.string().trim().max(100).optional().default(""),
+        county: z.string().trim().max(100).optional().default(""),
+        country: z.string().trim().max(100).optional().default("Kenya"),
+        instructions: z.string().trim().max(1000).optional().default(""),
+      })
+      .strict()
+      .optional(),
+
+    deliveryDeadline: z.coerce.date().optional().nullable(),
+
+    closingAt: z.coerce.date(),
+
+    isOpenInvitation: z.boolean().optional().default(true),
+
+    invitedSuppliers: z
+      .array(
+        z.string().refine((value) => mongoose.Types.ObjectId.isValid(value)),
+      )
+      .max(100)
+      .optional()
+      .default([]),
+
+    invitedPharmacies: z
+      .array(
+        z.string().refine((value) => mongoose.Types.ObjectId.isValid(value)),
+      )
+      .max(100)
+      .optional()
+      .default([]),
+  })
+  .strict()
+  .refine((data) => data.closingAt > new Date(), {
+    message: "The quotation closing date must be in the future.",
+    path: ["closingAt"],
+  })
+  .refine(
+    (data) =>
+      data.isOpenInvitation ||
+      data.invitedSuppliers.length > 0 ||
+      data.invitedPharmacies.length > 0,
+    {
+      message: "A private RFQ must invite at least one provider.",
+      path: ["invitedSuppliers"],
+    },
+  )
+  .refine(
+    (data) =>
+      new Set(data.items.map((item) => item.medicineName.toLowerCase()))
+        .size === data.items.length,
+    {
+      message: "Duplicate medicine names are not allowed in one RFQ.",
+      path: ["items"],
+    },
+  );
+
+export const submitHospitalQuotationSchema = z
+  .object({
+    items: z
+      .array(
+        z
+          .object({
+            rfqItemId: z
+              .string()
+              .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+                message: "Invalid RFQ item ID.",
+              }),
+
+            availableQuantity: z.number().int().min(0).max(100000),
+            unitPrice: z.number().min(0).max(1000000000),
+            brandName: z.string().trim().max(200).optional().default(""),
+            manufacturer: z.string().trim().max(200).optional().default(""),
+            notes: z.string().trim().max(1000).optional().default(""),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(100),
+
+    deliveryFee: z.number().min(0).max(100000000).optional().default(0),
+
+    estimatedDeliveryDate: z.coerce.date().optional().nullable(),
+
+    validUntil: z.coerce.date(),
+
+    paymentTerms: z.string().trim().max(1000).optional().default(""),
+
+    deliveryTerms: z.string().trim().max(1000).optional().default(""),
+
+    notes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict()
+  .refine((data) => data.validUntil > new Date(), {
+    message: "Quotation validity must extend into the future.",
+    path: ["validUntil"],
+  })
+  .refine(
+    (data) =>
+      new Set(data.items.map((item) => item.rfqItemId)).size ===
+      data.items.length,
+    {
+      message: "Duplicate RFQ items are not allowed in one quotation.",
+      path: ["items"],
+    },
+  );
