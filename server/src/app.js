@@ -45,6 +45,8 @@ import hospitalProcurementBudgetRoutes from "./routes/hospitalProcurementBudget.
 import hospitalStaffRoutes from "./routes/hospitalStaff.route.js";
 import supplierProfileRoutes from "./routes/supplierProfile.route.js";
 import hospitalRFQRoutes from "./routes/hospitalRFQ.route.js";
+// import hospitalProcurementBudgetRoutes from "./routes/hospitalProcurementBudget.route.js";
+import hospitalInventoryRoutes from "./routes/hospitalInventory.route.js";
 
 const app = express();
 
@@ -78,9 +80,14 @@ app.use(
   "/api/v1/hospital-procurement/budgets",
   hospitalProcurementBudgetRoutes,
 );
+app.use(
+  "/api/v1/hospital-procurement/budgets",
+  hospitalProcurementBudgetRoutes,
+);
 app.use("/api/v1/hospital-procurement", hospitalProcurementRoutes);
 app.use("/api/v1/hospital-departments", hospitalDepartmentRoutes);
 app.use("/api/v1/hospital-department-members", hospitalDepartmentMemberRoutes);
+app.use("/api/v1/hospital-inventory", hospitalInventoryRoutes);
 app.use("/api/v1/doctor-availability", doctorAvailabilityRoutes);
 app.use("/api/v1/appointments", appointmentRoutes);
 app.use("/api/v1/medical-records", medicalRecordRoutes);

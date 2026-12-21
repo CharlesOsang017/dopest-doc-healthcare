@@ -1212,3 +1212,80 @@ export const updateHospitalProcurementBudgetSchema = z
   .refine((data) => Object.keys(data).length > 0, {
     message: "Provide at least one budget field to update.",
   });
+
+// CREATE HOSPITAL INVENTORY ITEM
+export const createHospitalInventorySchema = z
+  .object({
+    departmentId: z
+      .string()
+      .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+        message: "Invalid hospital department ID.",
+      })
+      .optional(),
+
+    itemName: z.string().trim().min(2).max(200),
+
+    genericName: z.string().trim().max(200).optional().default(""),
+
+    brandName: z.string().trim().max(150).optional().default(""),
+
+    category: z.string().trim().min(2).max(100),
+
+    sku: z.string().trim().max(100).optional().default(""),
+
+    unit: z.string().trim().min(1).max(50),
+
+    quantityOnHand: z.number().min(0).max(100000000),
+
+    lowStockThreshold: z.number().int().min(0).max(1000000).default(10),
+
+    reorderQuantity: z.number().int().positive().max(1000000).default(20),
+
+    notes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict();
+
+// UPDATE HOSPITAL INVENTORY ITEM DETAILS
+export const updateHospitalInventorySchema = z
+  .object({
+    itemName: z.string().trim().min(2).max(200).optional(),
+
+    genericName: z.string().trim().max(200).optional(),
+
+    brandName: z.string().trim().max(150).optional(),
+
+    category: z.string().trim().min(2).max(100).optional(),
+
+    sku: z.string().trim().max(100).optional(),
+
+    unit: z.string().trim().min(1).max(50).optional(),
+
+    lowStockThreshold: z.number().int().min(0).max(1000000).optional(),
+
+    reorderQuantity: z.number().int().positive().max(1000000).optional(),
+
+    isActive: z.boolean().optional(),
+
+    notes: z.string().trim().max(2000).optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "Provide at least one inventory field to update.",
+  });
+
+// RECORD HOSPITAL INVENTORY MOVEMENT
+export const createHospitalInventoryMovementSchema = z
+  .object({
+    movementType: z.enum([
+      "stock-in",
+      "stock-out",
+      "adjustment",
+      "expired",
+      "damaged",
+    ]),
+
+    quantity: z.number().positive().max(100000000),
+
+    reason: z.string().trim().min(3).max(1000),
+  })
+  .strict();
