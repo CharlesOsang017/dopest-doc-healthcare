@@ -26,6 +26,12 @@ const hospitalProcurementAuditSchema = new mongoose.Schema(
         "dispatched",
         "delivered",
         "cancelled",
+        "approval-requested",
+        "approval-approved",
+        "approval-rejected",
+        "budget-reserved",
+        "budget-released",
+        "budget-spent",
       ],
       required: true,
     },
@@ -38,6 +44,28 @@ const hospitalProcurementAuditSchema = new mongoose.Schema(
     newStatus: {
       type: String,
       required: true,
+    },
+
+    previousApprovalStatus: {
+      type: String,
+      default: null,
+    },
+
+    newApprovalStatus: {
+      type: String,
+      default: null,
+    },
+
+    budget: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "HospitalProcurementBudget",
+      default: null,
+    },
+
+    amount: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
 
     notes: {

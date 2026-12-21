@@ -10,6 +10,10 @@ import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
 import { createHospitalProcurementOrder } from "../services/hospitalProcurement.service.js";
 import { getHospitalProcurementAnalytics } from "../services/hospitalProcurementAnalytics.service.js";
 import { getHospitalProcurementAccess } from "../services/hospitalProcurementAccess.service.js";
+import {
+  releaseHospitalProcurementBudgetReservation,
+  spendHospitalProcurementBudgetReservation,
+} from "../services/hospitalProcurementBudgetAccounting.service.js";
 
 const createProcurementError = (status, message) => {
   const error = new Error(message);
@@ -291,6 +295,7 @@ export const acceptHospitalProcurementOrder = async (req, res) => {
           _id: orderId,
           pharmacy: pharmacy._id,
           status: "pending",
+          approvalStatus: { $in: ["not-required", "approved"] },
         },
         {
           $set: {
@@ -306,24 +311,33 @@ export const acceptHospitalProcurementOrder = async (req, res) => {
       );
 
       if (!order) {
-        const existingOrder = await HospitalProcurementOrder.exists({
+        const existingOrder = await HospitalProcurementOrder.findOne({
           _id: orderId,
           pharmacy: pharmacy._id,
         }).session(session);
 
-        failure = existingOrder
-          ? {
-              status: 400,
-              message: "Only pending procurement orders can be accepted.",
-            }
-          : {
-              status: 404,
-              message: "Hospital procurement order not found.",
-            };
+        if (!existingOrder) {
+          failure = {
+            status: 404,
+            message: "Hospital procurement order not found.",
+          };
+        } else if (
+          ["pending", "rejected"].includes(existingOrder.approvalStatus)
+        ) {
+          failure = {
+            status: 403,
+            message:
+              "This procurement order requires hospital approval before the pharmacy can accept it.",
+          };
+        } else {
+          failure = {
+            status: 400,
+            message: "Only pending procurement orders can be accepted.",
+          };
+        }
 
         return;
       }
-
       await HospitalProcurementAudit.create(
         [
           {
@@ -447,10 +461,26 @@ export const rejectHospitalProcurementOrder = async (req, res) => {
         return;
       }
 
+      if (order.approvalStatus === "pending") {
+        failure = {
+          status: 403,
+          message:
+            "This procurement order is awaiting hospital approval and cannot be rejected by the pharmacy.",
+        };
+        return;
+      }
+
       await restoreHospitalProcurementStock({
         order,
         performedBy: req.user._id,
         reason: "Stock restored after hospital procurement order rejection.",
+        session,
+      });
+
+      await releaseHospitalProcurementBudgetReservation({
+        order,
+        performedBy: req.user._id,
+        notes: "Budget reservation released after pharmacy rejection.",
         session,
       });
 
@@ -707,6 +737,16 @@ export const updateHospitalProcurementProgress = async (req, res) => {
         );
       }
 
+      if (status === "delivered" && order.budget) {
+        await spendHospitalProcurementBudgetReservation({
+          order,
+          performedBy: req.user._id,
+          session,
+        });
+
+        updated.budgetReservationStatus = "spent";
+      }
+
       await HospitalProcurementAudit.create(
         [
           {
@@ -827,6 +867,13 @@ export const cancelHospitalProcurementOrder = async (req, res) => {
         order,
         performedBy: req.user._id,
         reason: "Stock restored after hospital procurement order cancellation.",
+        session,
+      });
+
+      await releaseHospitalProcurementBudgetReservation({
+        order,
+        performedBy: req.user._id,
+        notes: "Budget reservation released after hospital cancellation.",
         session,
       });
 
@@ -1111,5 +1158,279 @@ export const getHospitalProcurementAnalyticsReport = async (req, res) => {
       success: false,
       message: error.message || "Failed to retrieve procurement analytics.",
     });
+  }
+};
+
+export const approveHospitalProcurementOrder = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  try {
+    const { orderId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid hospital procurement order ID.",
+      });
+    }
+
+    const validation = z
+      .object({
+        approvalNotes: z.string().trim().max(1000).optional().default(""),
+      })
+      .strict()
+      .safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid approval information.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const access = await getHospitalProcurementAccess({
+      user: req.user,
+      permission: "canApproveOrders",
+    });
+
+    const orderFilter = {
+      _id: orderId,
+      hospital: access.hospitalId,
+    };
+
+    if (!access.isHospitalOwner) {
+      orderFilter.department = { $in: access.departmentIds };
+    }
+
+    let approvedOrder;
+
+    await session.withTransaction(async () => {
+      const order = await HospitalProcurementOrder.findOneAndUpdate(
+        {
+          ...orderFilter,
+          status: "pending",
+          approvalStatus: "pending",
+        },
+        {
+          $set: {
+            approvalStatus: "approved",
+            approvedBy: req.user._id,
+            approvedAt: new Date(),
+            approvalNotes: validation.data.approvalNotes,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+          session,
+        },
+      );
+
+      if (!order) {
+        const existingOrder =
+          await HospitalProcurementOrder.findOne(orderFilter).session(session);
+
+        if (!existingOrder) {
+          throw createProcurementError(
+            404,
+            "Hospital procurement order not found.",
+          );
+        }
+
+        throw createProcurementError(
+          400,
+          "Only pending orders awaiting approval can be approved.",
+        );
+      }
+
+      await HospitalProcurementAudit.create(
+        [
+          {
+            order: order._id,
+            performedBy: req.user._id,
+            action: "approval-approved",
+            previousStatus: "pending",
+            newStatus: "pending",
+            previousApprovalStatus: "pending",
+            newApprovalStatus: "approved",
+            budget: order.budget,
+            amount: order.totalAmount,
+            notes:
+              validation.data.approvalNotes ||
+              "Hospital procurement order approved.",
+          },
+        ],
+        { session },
+      );
+
+      approvedOrder = order;
+    });
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "Procurement order approved successfully. The pharmacy can now accept it.",
+      order: approvedOrder,
+    });
+  } catch (error) {
+    console.error("Approve hospital procurement order error:", error);
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || "Failed to approve procurement order.",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
+
+export const rejectHospitalProcurementApproval = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  try {
+    const { orderId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid hospital procurement order ID.",
+      });
+    }
+
+    const validation = z
+      .object({
+        rejectionReason: z.string().trim().min(3).max(1000),
+      })
+      .strict()
+      .safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid approval rejection information.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const access = await getHospitalProcurementAccess({
+      user: req.user,
+      permission: "canApproveOrders",
+    });
+
+    const orderFilter = {
+      _id: orderId,
+      hospital: access.hospitalId,
+    };
+
+    if (!access.isHospitalOwner) {
+      orderFilter.department = { $in: access.departmentIds };
+    }
+
+    let rejectedOrder;
+
+    await session.withTransaction(async () => {
+      const order = await HospitalProcurementOrder.findOne({
+        ...orderFilter,
+        status: "pending",
+        approvalStatus: "pending",
+      }).session(session);
+
+      if (!order) {
+        const existingOrder =
+          await HospitalProcurementOrder.findOne(orderFilter).session(session);
+
+        if (!existingOrder) {
+          throw createProcurementError(
+            404,
+            "Hospital procurement order not found.",
+          );
+        }
+
+        throw createProcurementError(
+          400,
+          "Only pending orders awaiting approval can be rejected.",
+        );
+      }
+
+      await restoreHospitalProcurementStock({
+        order,
+        performedBy: req.user._id,
+        reason: "Stock restored after hospital rejected procurement approval.",
+        session,
+      });
+
+      await releaseHospitalProcurementBudgetReservation({
+        order,
+        performedBy: req.user._id,
+        notes: "Budget reservation released after hospital approval rejection.",
+        session,
+      });
+
+      const updatedOrder = await HospitalProcurementOrder.findOneAndUpdate(
+        {
+          _id: order._id,
+          hospital: access.hospitalId,
+          status: "pending",
+          approvalStatus: "pending",
+        },
+        {
+          $set: {
+            status: "cancelled",
+            approvalStatus: "rejected",
+            approvalRejectionReason: validation.data.rejectionReason,
+            cancellationReason: `Hospital approval rejected: ${validation.data.rejectionReason}`,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+          session,
+        },
+      );
+
+      if (!updatedOrder) {
+        throw createProcurementError(
+          409,
+          "The procurement order changed. Please try again.",
+        );
+      }
+
+      await HospitalProcurementAudit.create(
+        [
+          {
+            order: updatedOrder._id,
+            performedBy: req.user._id,
+            action: "approval-rejected",
+            previousStatus: "pending",
+            newStatus: "cancelled",
+            previousApprovalStatus: "pending",
+            newApprovalStatus: "rejected",
+            budget: updatedOrder.budget,
+            amount: updatedOrder.totalAmount,
+            notes: validation.data.rejectionReason,
+          },
+        ],
+        { session },
+      );
+
+      rejectedOrder = updatedOrder;
+    });
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "Procurement approval rejected. Reserved pharmacy stock and hospital budget have been restored.",
+      order: rejectedOrder,
+    });
+  } catch (error) {
+    console.error("Reject hospital procurement approval error:", error);
+
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || "Failed to reject procurement approval.",
+    });
+  } finally {
+    await session.endSession();
   }
 };

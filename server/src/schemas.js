@@ -1153,3 +1153,57 @@ export const submitHospitalQuotationSchema = z
       path: ["items"],
     },
   );
+
+export const createHospitalProcurementBudgetSchema = z
+  .object({
+    departmentId: z
+      .string()
+      .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+        message: "Invalid hospital department ID.",
+      })
+      .optional(),
+
+    budgetName: z.string().trim().min(3).max(150),
+
+    budgetType: z.enum(["monthly", "quarterly", "annual", "custom"]),
+
+    allocatedAmount: z.number().positive().max(100000000000),
+
+    currency: z.string().trim().length(3).default("KES"),
+
+    approvalThreshold: z.number().min(0).max(100000000000).default(0),
+
+    periodStart: z.coerce.date(),
+
+    periodEnd: z.coerce.date(),
+
+    notes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict()
+  .refine((data) => data.periodEnd > data.periodStart, {
+    message: "Budget end date must be after its start date.",
+    path: ["periodEnd"],
+  })
+  .refine((data) => data.approvalThreshold <= data.allocatedAmount, {
+    message: "Approval threshold cannot exceed the allocated budget.",
+    path: ["approvalThreshold"],
+  });
+
+export const updateHospitalProcurementBudgetSchema = z
+  .object({
+    budgetName: z.string().trim().min(3).max(150).optional(),
+
+    allocatedAmount: z.number().positive().max(100000000000).optional(),
+
+    approvalThreshold: z.number().min(0).max(100000000000).optional(),
+
+    periodEnd: z.coerce.date().optional(),
+
+    notes: z.string().trim().max(2000).optional(),
+
+    status: z.enum(["active", "closed"]).optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "Provide at least one budget field to update.",
+  });

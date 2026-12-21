@@ -77,6 +77,18 @@ const hospitalProcurementOrderSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    budget: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "HospitalProcurementBudget",
+      default: null,
+      index: true,
+    },
+    budgetReservationStatus: {
+      type: String,
+      enum: ["reserved", "released", "spent"],
+      default: "reserved",
+      index: true,
+    },
     items: {
       type: [hospitalProcurementItemSchema],
       required: true,
@@ -118,6 +130,42 @@ const hospitalProcurementOrderSchema = new mongoose.Schema(
       ],
       default: "pending",
       index: true,
+    },
+    approvalStatus: {
+      type: String,
+      enum: ["not-required", "pending", "approved", "rejected"],
+      default: "not-required",
+      index: true,
+    },
+    approvalRequired: {
+      type: Boolean,
+      default: false,
+    },
+    approvalThreshold: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    approvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    approvedAt: {
+      type: Date,
+      default: null,
+    },
+    approvalNotes: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+      default: "",
+    },
+    approvalRejectionReason: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+      default: "",
     },
     paymentStatus: {
       type: String,
@@ -200,6 +248,12 @@ hospitalProcurementOrderSchema.index({
 hospitalProcurementOrderSchema.index({
   pharmacy: 1,
   status: 1,
+  createdAt: -1,
+});
+
+hospitalProcurementOrderSchema.index({
+  hospital: 1,
+  approvalStatus: 1,
   createdAt: -1,
 });
 

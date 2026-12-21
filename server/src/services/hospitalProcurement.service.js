@@ -5,6 +5,7 @@ import HospitalProfile from "../models/hospitalProfile.model.js";
 import HospitalDepartment from "../models/hospitalDepartment.model.js";
 import HospitalProcurementOrder from "../models/hospitalProcurementOrder.model.js";
 import HospitalProcurementAudit from "../models/hospitalProcurementAudit.model.js";
+import HospitalProcurementBudget from "../models/hospitalProcurementBudget.model.js";
 import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
 import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
@@ -14,11 +15,43 @@ const createProcurementError = (status, message, errors = null) => {
   const error = new Error(message);
   error.status = status;
 
-  if (errors) {
-    error.errors = errors;
-  }
+  if (errors) error.errors = errors;
 
   return error;
+};
+
+const findApplicableBudget = async ({
+  hospitalId,
+  departmentId,
+  now,
+  session,
+}) => {
+  const commonFilter = {
+    hospital: hospitalId,
+    status: "active",
+    periodStart: { $lte: now },
+    periodEnd: { $gte: now },
+  };
+
+  // Prefer a department-specific budget.
+  if (departmentId) {
+    const departmentBudget = await HospitalProcurementBudget.findOne({
+      ...commonFilter,
+      department: departmentId,
+    })
+      .sort({ periodStart: -1, createdAt: -1 })
+      .session(session);
+
+    if (departmentBudget) return departmentBudget;
+  }
+
+  // Fall back to the hospital-wide budget.
+  return HospitalProcurementBudget.findOne({
+    ...commonFilter,
+    department: null,
+  })
+    .sort({ periodStart: -1, createdAt: -1 })
+    .session(session);
 };
 
 export const createHospitalProcurementOrder = async ({ user, orderData }) => {
@@ -48,7 +81,6 @@ export const createHospitalProcurementOrder = async ({ user, orderData }) => {
     .toUpperCase()}`;
 
   const session = await mongoose.startSession();
-
   let createdOrder;
 
   try {
@@ -149,7 +181,8 @@ export const createHospitalProcurementOrder = async ({ user, orderData }) => {
           );
         }
 
-        const itemSubtotal = medicine.price * requestedItem.quantity;
+        const itemSubtotal =
+          Math.round(medicine.price * requestedItem.quantity * 100) / 100;
 
         subtotal += itemSubtotal;
 
@@ -216,7 +249,82 @@ export const createHospitalProcurementOrder = async ({ user, orderData }) => {
       }
 
       const deliveryFee = 0;
-      const totalAmount = subtotal + deliveryFee;
+      const totalAmount = Math.round((subtotal + deliveryFee) * 100) / 100;
+
+      // Find the applicable hospital procurement budget.
+      const budget = await findApplicableBudget({
+        hospitalId: hospital._id,
+        departmentId: department?._id || null,
+        now,
+        session,
+      });
+
+      if (!budget) {
+        throw createProcurementError(
+          400,
+          "No active procurement budget covers this order. Create an applicable hospital or department budget first.",
+        );
+      }
+
+      const availableBudget =
+        budget.allocatedAmount - budget.reservedAmount - budget.spentAmount;
+
+      if (availableBudget < totalAmount) {
+        throw createProcurementError(
+          400,
+          `Insufficient procurement budget. Available: ${availableBudget.toFixed(
+            2,
+          )} ${budget.currency}; required: ${totalAmount.toFixed(2)} ${budget.currency}.`,
+        );
+      }
+
+      // Atomically reserve funds to prevent concurrent overspending.
+      const newReservedAmount = budget.reservedAmount + totalAmount;
+      const newBudgetStatus =
+        newReservedAmount + budget.spentAmount >= budget.allocatedAmount
+          ? "exhausted"
+          : "active";
+
+      const reservedBudget = await HospitalProcurementBudget.findOneAndUpdate(
+        {
+          _id: budget._id,
+          status: "active",
+          $expr: {
+            $gte: [
+              {
+                $subtract: [
+                  "$allocatedAmount",
+                  { $add: ["$reservedAmount", "$spentAmount"] },
+                ],
+              },
+              totalAmount,
+            ],
+          },
+        },
+        {
+          $inc: {
+            reservedAmount: totalAmount,
+          },
+          $set: {
+            status: newBudgetStatus,
+          },
+        },
+        {
+          new: true,
+          session,
+        },
+      );
+
+      if (!reservedBudget) {
+        throw createProcurementError(
+          409,
+          "The procurement budget changed or its remaining allocation was reserved by another order. Please try again.",
+        );
+      }
+
+      const approvalRequired = totalAmount > reservedBudget.approvalThreshold;
+
+      const approvalStatus = approvalRequired ? "pending" : "not-required";
 
       const [order] = await HospitalProcurementOrder.create(
         [
@@ -230,6 +338,10 @@ export const createHospitalProcurementOrder = async ({ user, orderData }) => {
             deliveryFee,
             totalAmount,
             currency: "KES",
+            budget: reservedBudget._id,
+            approvalRequired,
+            approvalThreshold: reservedBudget.approvalThreshold,
+            approvalStatus,
             status: "pending",
             paymentStatus: "pending",
             deliveryAddress,
@@ -255,6 +367,46 @@ export const createHospitalProcurementOrder = async ({ user, orderData }) => {
         { session },
       );
 
+      await HospitalProcurementAudit.create(
+        [
+          {
+            order: order._id,
+            performedBy: user._id,
+            action: "budget-reserved",
+            previousStatus: null,
+            newStatus: "pending",
+            previousApprovalStatus: null,
+            newApprovalStatus: approvalStatus,
+            budget: reservedBudget._id,
+            amount: totalAmount,
+            notes: `Reserved ${totalAmount.toFixed(2)} ${reservedBudget.currency} from budget "${reservedBudget.budgetName}".`,
+          },
+        ],
+        { session },
+      );
+
+      if (approvalRequired) {
+        await HospitalProcurementAudit.create(
+          [
+            {
+              order: order._id,
+              performedBy: user._id,
+              action: "approval-requested",
+              previousStatus: null,
+              newStatus: "pending",
+              previousApprovalStatus: null,
+              newApprovalStatus: "pending",
+              budget: reservedBudget._id,
+              amount: totalAmount,
+              notes: `Order exceeds the approval threshold of ${reservedBudget.approvalThreshold.toFixed(
+                2,
+              )} ${reservedBudget.currency} and requires hospital approval.`,
+            },
+          ],
+          { session },
+        );
+      }
+
       createdOrder = order;
     });
 
@@ -270,6 +422,11 @@ export const createHospitalProcurementOrder = async ({ user, orderData }) => {
       {
         path: "pharmacy",
         select: "pharmacyName phone email address",
+      },
+      {
+        path: "budget",
+        select:
+          "budgetName allocatedAmount reservedAmount spentAmount currency approvalThreshold",
       },
       {
         path: "items.medicine",
