@@ -9,6 +9,7 @@ import {
   assignMedicalEquipmentMaintenanceTechnicianController,
   updateMedicalEquipmentMaintenanceStatusController,
   updateMedicalEquipmentMaintenanceCostsController,
+  getMedicalEquipmentMaintenanceAuditHistoryController,
 } from "../controllers/medicalEquipmentMaintenance.controller.js";
 
 const router = express.Router();
@@ -36,6 +37,10 @@ router.patch(
 router.patch(
   "/:maintenanceId/costs",
   updateMedicalEquipmentMaintenanceCostsController,
+);
+router.get(
+  "/:maintenanceId/history",
+  getMedicalEquipmentMaintenanceAuditHistoryController,
 );
 router.get("/:maintenanceId", getMedicalEquipmentMaintenanceDetailsController);
 

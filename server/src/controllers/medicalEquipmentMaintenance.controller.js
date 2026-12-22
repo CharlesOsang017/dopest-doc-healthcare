@@ -6,6 +6,7 @@ import {
   assignMedicalEquipmentMaintenanceTechnician,
   updateMedicalEquipmentMaintenanceStatus,
   updateMedicalEquipmentMaintenanceCosts,
+  getMedicalEquipmentMaintenanceAuditHistory,
 } from "../services/medicalEquipmentMaintenance.service.js";
 
 const handleError = (error, res, operation) => {
@@ -160,5 +161,26 @@ export const updateMedicalEquipmentMaintenanceCostsController = async (
     });
   } catch (error) {
     return handleError(error, res, "Update maintenance repair costs");
+  }
+};
+
+// GET EQUIPMENT MAINTENANCE AUDIT HISTORY
+export const getMedicalEquipmentMaintenanceAuditHistoryController = async (
+  req,
+  res,
+) => {
+  try {
+    const result = await getMedicalEquipmentMaintenanceAuditHistory({
+      user: req.user,
+      maintenanceId: req.params.maintenanceId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Equipment maintenance audit history retrieved successfully.",
+      ...result,
+    });
+  } catch (error) {
+    return handleError(error, res, "Get maintenance audit history");
   }
 };

@@ -906,3 +906,81 @@ export const updateMedicalEquipmentMaintenanceCosts = async ({
     MedicalEquipmentMaintenance.findById(authorizedMaintenance._id),
   );
 };
+
+// GET EQUIPMENT MAINTENANCE AUDIT HISTORY
+export const getMedicalEquipmentMaintenanceAuditHistory = async ({
+  user,
+  maintenanceId,
+}) => {
+  if (!mongoose.Types.ObjectId.isValid(maintenanceId)) {
+    throw createMaintenanceQueryError(400, "Invalid maintenance record ID.");
+  }
+
+  const maintenance = await MedicalEquipmentMaintenance.findById(
+    maintenanceId,
+  ).select("_id hospital department assignedTechnician");
+
+  if (!maintenance) {
+    throw createMaintenanceQueryError(404, "Maintenance record not found.");
+  }
+
+  // Allow the assigned active technician to view their own history.
+  const technician = await HospitalStaff.findOne({
+    user: user._id,
+    hospital: maintenance.hospital,
+    employmentStatus: "active",
+  }).select("_id");
+
+  const isAssignedTechnician =
+    technician &&
+    maintenance.assignedTechnician?.toString() === technician._id.toString();
+
+  // Other users must have maintenance viewing permission.
+  if (!isAssignedTechnician) {
+    const { filter } = await getMaintenanceAccessFilter({
+      user,
+      departmentId: maintenance.department || null,
+      permission: "canViewMaintenance",
+    });
+
+    const authorizedMaintenance = await MedicalEquipmentMaintenance.findOne({
+      _id: maintenanceId,
+      ...filter,
+    }).select("_id");
+
+    if (!authorizedMaintenance) {
+      throw createMaintenanceQueryError(
+        403,
+        "You do not have permission to view this maintenance history.",
+      );
+    }
+  }
+
+  const history = await MedicalEquipmentMaintenanceAudit.find({
+    maintenance: maintenanceId,
+  })
+    .populate("performedBy", "name email role")
+    .populate({
+      path: "previousTechnician",
+      select: "jobTitle staffNumber",
+      populate: {
+        path: "user",
+        select: "name email",
+      },
+    })
+    .populate({
+      path: "newTechnician",
+      select: "jobTitle staffNumber",
+      populate: {
+        path: "user",
+        select: "name email",
+      },
+    })
+    .sort({ createdAt: -1 });
+
+  return {
+    maintenanceId: maintenance._id,
+    count: history.length,
+    history,
+  };
+};
