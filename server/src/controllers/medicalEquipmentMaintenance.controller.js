@@ -5,6 +5,7 @@ import {
   updateMedicalEquipmentMaintenanceSchedule,
   assignMedicalEquipmentMaintenanceTechnician,
   updateMedicalEquipmentMaintenanceStatus,
+  updateMedicalEquipmentMaintenanceCosts,
 } from "../services/medicalEquipmentMaintenance.service.js";
 
 const handleError = (error, res, operation) => {
@@ -137,5 +138,27 @@ export const updateMedicalEquipmentMaintenanceStatusController = async (
     });
   } catch (error) {
     return handleError(error, res, "Update maintenance status");
+  }
+};
+
+// UPDATE EQUIPMENT MAINTENANCE REPAIR COSTS
+export const updateMedicalEquipmentMaintenanceCostsController = async (
+  req,
+  res,
+) => {
+  try {
+    const maintenance = await updateMedicalEquipmentMaintenanceCosts({
+      user: req.user,
+      maintenanceId: req.params.maintenanceId,
+      costData: req.body,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Equipment maintenance repair costs updated successfully.",
+      maintenance,
+    });
+  } catch (error) {
+    return handleError(error, res, "Update maintenance repair costs");
   }
 };

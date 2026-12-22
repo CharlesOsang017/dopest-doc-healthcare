@@ -1586,11 +1586,10 @@ export const updateMedicalEquipmentMaintenanceStatusSchema = z
   });
 
 // UPDATE MAINTENANCE REPAIR COSTS
+
 export const updateMedicalEquipmentMaintenanceCostSchema = z
   .object({
     laborCost: z.number().min(0).max(100000000000),
-
-    partsCost: z.number().min(0).max(100000000000),
 
     additionalCost: z.number().min(0).max(100000000000).optional().default(0),
 
@@ -1606,7 +1605,8 @@ export const updateMedicalEquipmentMaintenanceCostSchema = z
           })
           .strict(),
       )
-      .max(100),
+      .max(100)
+      .default([]),
   })
   .strict();
 

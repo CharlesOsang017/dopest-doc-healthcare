@@ -13,6 +13,7 @@ import {
   medicalEquipmentMaintenanceQuerySchema,
   assignMedicalEquipmentTechnicianSchema,
   updateMedicalEquipmentMaintenanceStatusSchema,
+  updateMedicalEquipmentMaintenanceCostSchema,
 } from "../schemas.js";
 import HospitalStaff from "../models/hospitalStaff.model.js";
 import HospitalDepartmentMember from "../models/hospitalDepartmentMember.model.js";
@@ -791,5 +792,117 @@ export const updateMedicalEquipmentMaintenanceStatus = async ({
 
   return populateMaintenance(
     MedicalEquipmentMaintenance.findById(maintenance._id),
+  );
+};
+
+// UPDATE EQUIPMENT MAINTENANCE REPAIR COSTS
+export const updateMedicalEquipmentMaintenanceCosts = async ({
+  user,
+  maintenanceId,
+  costData,
+}) => {
+  if (!mongoose.Types.ObjectId.isValid(maintenanceId)) {
+    throw createMaintenanceQueryError(400, "Invalid maintenance record ID.");
+  }
+
+  const validation =
+    updateMedicalEquipmentMaintenanceCostSchema.safeParse(costData);
+
+  if (!validation.success) {
+    throw createMaintenanceQueryError(
+      400,
+      "Invalid maintenance cost information.",
+      validation.error.flatten(),
+    );
+  }
+
+  const maintenance = await MedicalEquipmentMaintenance.findById(maintenanceId);
+
+  if (!maintenance) {
+    throw createMaintenanceQueryError(404, "Maintenance record not found.");
+  }
+
+  const { filter } = await getMaintenanceAccessFilter({
+    user,
+    departmentId: maintenance.department || null,
+    permission: "canManageMaintenance",
+  });
+
+  const authorizedMaintenance = await MedicalEquipmentMaintenance.findOne({
+    _id: maintenanceId,
+    ...filter,
+  });
+
+  if (!authorizedMaintenance) {
+    throw createMaintenanceQueryError(
+      403,
+      "You do not have permission to manage this maintenance record.",
+    );
+  }
+
+  if (authorizedMaintenance.status !== "completed") {
+    throw createMaintenanceQueryError(
+      400,
+      "Repair costs can only be finalized after maintenance is completed.",
+    );
+  }
+
+  const { laborCost, additionalCost, partsUsed } = validation.data;
+
+  // Calculate parts cost on the server.
+  const calculatedPartsCost = partsUsed.reduce(
+    (total, part) => total + part.quantity * part.unitCost,
+    0,
+  );
+
+  const totalRepairCost = laborCost + calculatedPartsCost + additionalCost;
+
+  if (!Number.isFinite(totalRepairCost)) {
+    throw createMaintenanceQueryError(
+      400,
+      "The calculated repair cost is invalid.",
+    );
+  }
+
+  const previousCosts = {
+    laborCost: authorizedMaintenance.laborCost || 0,
+    partsCost: authorizedMaintenance.partsCost || 0,
+    additionalCost: authorizedMaintenance.additionalCost || 0,
+    totalRepairCost: authorizedMaintenance.totalRepairCost || 0,
+  };
+
+  authorizedMaintenance.laborCost = laborCost;
+  authorizedMaintenance.partsCost = calculatedPartsCost;
+  authorizedMaintenance.additionalCost = additionalCost;
+  authorizedMaintenance.partsUsed = partsUsed;
+  authorizedMaintenance.totalRepairCost = totalRepairCost;
+  authorizedMaintenance.currency = "KES";
+
+  await authorizedMaintenance.save();
+
+  await MedicalEquipmentMaintenanceAudit.create({
+    maintenance: authorizedMaintenance._id,
+    equipment: authorizedMaintenance.equipment,
+    hospital: authorizedMaintenance.hospital,
+    order: authorizedMaintenance.order,
+    performedBy: user._id,
+    action: "maintenance-cost-updated",
+    amount: totalRepairCost,
+    notes: "Equipment maintenance repair costs updated.",
+    metadata: {
+      previousCosts,
+      newCosts: {
+        laborCost,
+        partsCost: calculatedPartsCost,
+        additionalCost,
+        totalRepairCost,
+      },
+      partsUsed,
+      currency: "KES",
+    },
+  });
+
+  return populateMaintenance(
+    MedicalEquipmentMaintenance.findById(authorizedMaintenance._id),
   );
 };
