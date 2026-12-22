@@ -1289,3 +1289,138 @@ export const createHospitalInventoryMovementSchema = z
     reason: z.string().trim().min(3).max(1000),
   })
   .strict();
+
+const validEquipmentId = (value) => mongoose.Types.ObjectId.isValid(value);
+
+// CREATE MEDICAL EQUIPMENT
+export const createMedicalEquipmentSchema = z
+  .object({
+    equipmentName: z.string().trim().min(2).max(200),
+
+    category: z.string().trim().min(2).max(150),
+
+    description: z.string().trim().min(10).max(3000),
+
+    brand: z.string().trim().max(150).optional().default(""),
+
+    modelNumber: z.string().trim().max(150).optional().default(""),
+
+    manufacturer: z.string().trim().max(200).optional().default(""),
+
+    specifications: z.record(z.string().trim().max(500)).optional().default({}),
+
+    condition: z.enum(["new", "refurbished", "used"]).optional().default("new"),
+
+    price: z.number().min(0).max(100000000000),
+
+    currency: z.string().trim().length(3).optional().default("KES"),
+
+    stockQuantity: z.number().int().min(0).max(1000000),
+
+    warrantyMonths: z.number().int().min(0).max(600).optional().default(0),
+
+    requiresInstallation: z.boolean().optional().default(false),
+
+    installationCost: z.number().min(0).max(100000000000).optional().default(0),
+
+    image: z.string().trim().max(1000).optional().default(""),
+
+    imagePublicId: z.string().trim().max(300).optional().default(""),
+
+    productImages: z
+      .array(z.string().trim().max(1000))
+      .max(10)
+      .optional()
+      .default([]),
+  })
+  .strict();
+
+// UPDATE MEDICAL EQUIPMENT
+export const updateMedicalEquipmentSchema = z
+  .object({
+    equipmentName: z.string().trim().min(2).max(200).optional(),
+
+    category: z.string().trim().min(2).max(150).optional(),
+
+    description: z.string().trim().min(10).max(3000).optional(),
+
+    brand: z.string().trim().max(150).optional(),
+
+    modelNumber: z.string().trim().max(150).optional(),
+
+    manufacturer: z.string().trim().max(200).optional(),
+
+    specifications: z.record(z.string().trim().max(500)).optional(),
+
+    condition: z.enum(["new", "refurbished", "used"]).optional(),
+
+    price: z.number().min(0).max(100000000000).optional(),
+
+    currency: z.string().trim().length(3).optional(),
+
+    stockQuantity: z.number().int().min(0).max(1000000).optional(),
+
+    warrantyMonths: z.number().int().min(0).max(600).optional(),
+
+    requiresInstallation: z.boolean().optional(),
+
+    installationCost: z.number().min(0).max(100000000000).optional(),
+
+    image: z.string().trim().max(1000).optional(),
+
+    imagePublicId: z.string().trim().max(300).optional(),
+
+    productImages: z.array(z.string().trim().max(1000)).max(10).optional(),
+
+    isAvailable: z.boolean().optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "Provide at least one equipment field to update.",
+  });
+
+// APPROVE OR REJECT MEDICAL EQUIPMENT
+export const reviewMedicalEquipmentSchema = z
+  .object({
+    decision: z.enum(["approve", "reject"]),
+
+    notes: z.string().trim().max(1000).optional().default(""),
+  })
+  .strict();
+
+// PUBLIC EQUIPMENT CATALOG FILTERS
+export const medicalEquipmentQuerySchema = z
+  .object({
+    category: z.string().trim().max(150).optional(),
+
+    brand: z.string().trim().max(150).optional(),
+
+    condition: z.enum(["new", "refurbished", "used"]).optional(),
+
+    minPrice: z.coerce.number().min(0).optional(),
+
+    maxPrice: z.coerce.number().min(0).optional(),
+
+    search: z.string().trim().max(200).optional(),
+
+    page: z.coerce.number().int().positive().default(1),
+
+    limit: z.coerce.number().int().positive().max(100).default(20),
+
+    sortBy: z
+      .enum(["price", "createdAt", "equipmentName"])
+      .default("createdAt"),
+
+    sortOrder: z.enum(["asc", "desc"]).default("desc"),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.minPrice === undefined ||
+      data.maxPrice === undefined ||
+      data.maxPrice >= data.minPrice,
+    {
+      message: "Maximum price cannot be lower than minimum price.",
+      path: ["maxPrice"],
+    },
+  );
