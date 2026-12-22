@@ -1424,3 +1424,76 @@ export const medicalEquipmentQuerySchema = z
       path: ["maxPrice"],
     },
   );
+
+// CREATE HOSPITAL MEDICAL EQUIPMENT ORDER
+export const createMedicalEquipmentOrderSchema = z
+  .object({
+    departmentId: z
+      .string()
+      .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+        message: "Invalid hospital department ID.",
+      })
+      .optional(),
+
+    items: z
+      .array(
+        z
+          .object({
+            equipmentId: z
+              .string()
+              .refine((value) => mongoose.Types.ObjectId.isValid(value), {
+                message: "Invalid medical equipment ID.",
+              }),
+
+            quantity: z.number().int().min(1).max(10000),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(100),
+
+    deliveryFee: z.number().min(0).max(100000000).optional().default(0),
+
+    deliveryAddress: z.string().trim().min(5).max(1000),
+
+    notes: z.string().trim().max(2000).optional().default(""),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      new Set(data.items.map((item) => item.equipmentId)).size ===
+      data.items.length,
+    {
+      message: "Duplicate equipment items are not allowed in one order.",
+      path: ["items"],
+    },
+  );
+
+export const updateMedicalEquipmentOrderProgressSchema = z
+  .object({
+    status: z.enum([
+      "processing",
+      "ready-for-dispatch",
+      "dispatched",
+      "delivered",
+    ]),
+
+    trackingNumber: z.string().trim().max(200).optional(),
+
+    trackingNotes: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+
+export const cancelMedicalEquipmentOrderSchema = z
+  .object({
+    cancellationReason: z.string().trim().min(3).max(1000),
+  })
+  .strict();
+
+export const reviewMedicalEquipmentOrderApprovalSchema = z
+  .object({
+    decision: z.enum(["approve", "reject"]),
+
+    notes: z.string().trim().max(1000).optional().default(""),
+  })
+  .strict();
