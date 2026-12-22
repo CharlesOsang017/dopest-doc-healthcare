@@ -1,12 +1,28 @@
 import HospitalProfile from "../models/hospitalProfile.model.js";
 import HospitalDepartment from "../models/hospitalDepartment.model.js";
 
+const purchasingPermissionKeys = [
+  "canCreateOrders",
+  "canApproveOrders",
+  "canViewOrders",
+  "canViewInventory",
+  "canManageInventory",
+];
+
+const maintenancePermissionKeys = [
+  "canCreateMaintenanceRequests",
+  "canViewMaintenance",
+  "canManageMaintenance",
+  "canAssignTechnicians",
+];
+
 const isHospital = (req, res) => {
   if (req.user.role !== "hospital") {
     res.status(403).json({
       success: false,
       message: "Only hospital accounts can access this resource.",
     });
+
     return false;
   }
 
@@ -33,6 +49,40 @@ const handleDuplicateError = (error, res) => {
   return null;
 };
 
+// Validate permission objects.
+const validatePermissions = (permissions, allowedKeys) => {
+  if (
+    permissions === null ||
+    typeof permissions !== "object" ||
+    Array.isArray(permissions)
+  ) {
+    return {
+      valid: false,
+      message: "Permissions must be provided as an object.",
+    };
+  }
+
+  for (const [key, value] of Object.entries(permissions)) {
+    if (!allowedKeys.includes(key)) {
+      return {
+        valid: false,
+        message: `Invalid permission: ${key}.`,
+      };
+    }
+
+    if (typeof value !== "boolean") {
+      return {
+        valid: false,
+        message: `${key} must be true or false.`,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+  };
+};
+
 // CREATE DEPARTMENT
 export const createHospitalDepartment = async (req, res) => {
   try {
@@ -43,7 +93,8 @@ export const createHospitalDepartment = async (req, res) => {
       departmentCode,
       description,
       headOfDepartment,
-      purchasingPermissions,
+      purchasingPermissions = {},
+      maintenancePermissions = {},
     } = req.body;
 
     if (
@@ -55,6 +106,30 @@ export const createHospitalDepartment = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Department name and department code are required.",
+      });
+    }
+
+    const purchasingValidation = validatePermissions(
+      purchasingPermissions,
+      purchasingPermissionKeys,
+    );
+
+    if (!purchasingValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: purchasingValidation.message,
+      });
+    }
+
+    const maintenanceValidation = validatePermissions(
+      maintenancePermissions,
+      maintenancePermissionKeys,
+    );
+
+    if (!maintenanceValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: maintenanceValidation.message,
       });
     }
 
@@ -73,11 +148,25 @@ export const createHospitalDepartment = async (req, res) => {
       departmentCode,
       description: description || "",
       headOfDepartment: headOfDepartment || null,
+
       purchasingPermissions: {
-        canCreateOrders: purchasingPermissions?.canCreateOrders ?? false,
-        canApproveOrders: purchasingPermissions?.canApproveOrders ?? false,
-        canViewOrders: purchasingPermissions?.canViewOrders ?? true,
+        canCreateOrders: purchasingPermissions.canCreateOrders ?? false,
+        canApproveOrders: purchasingPermissions.canApproveOrders ?? false,
+        canViewOrders: purchasingPermissions.canViewOrders ?? true,
+        canViewInventory: purchasingPermissions.canViewInventory ?? false,
+        canManageInventory: purchasingPermissions.canManageInventory ?? false,
       },
+
+      maintenancePermissions: {
+        canCreateMaintenanceRequests:
+          maintenancePermissions.canCreateMaintenanceRequests ?? false,
+        canViewMaintenance: maintenancePermissions.canViewMaintenance ?? true,
+        canManageMaintenance:
+          maintenancePermissions.canManageMaintenance ?? false,
+        canAssignTechnicians:
+          maintenancePermissions.canAssignTechnicians ?? false,
+      },
+
       createdBy: req.user._id,
     });
 
@@ -88,6 +177,7 @@ export const createHospitalDepartment = async (req, res) => {
     });
   } catch (error) {
     const duplicateResponse = handleDuplicateError(error, res);
+
     if (duplicateResponse) return duplicateResponse;
 
     console.error("Create hospital department error:", error);
@@ -193,7 +283,6 @@ export const updateHospitalDepartment = async (req, res) => {
       "departmentCode",
       "description",
       "headOfDepartment",
-      "purchasingPermissions",
       "isActive",
     ];
 
@@ -203,6 +292,58 @@ export const updateHospitalDepartment = async (req, res) => {
       if (req.body[field] !== undefined) {
         updates[field] = req.body[field];
       }
+    }
+
+    // Validate and update purchasing permissions individually.
+    if (req.body.purchasingPermissions !== undefined) {
+      const validation = validatePermissions(
+        req.body.purchasingPermissions,
+        purchasingPermissionKeys,
+      );
+
+      if (!validation.valid) {
+        return res.status(400).json({
+          success: false,
+          message: validation.message,
+        });
+      }
+
+      for (const [key, value] of Object.entries(
+        req.body.purchasingPermissions,
+      )) {
+        updates[`purchasingPermissions.${key}`] = value;
+      }
+    }
+
+    // Validate and update maintenance permissions individually.
+    if (req.body.maintenancePermissions !== undefined) {
+      const validation = validatePermissions(
+        req.body.maintenancePermissions,
+        maintenancePermissionKeys,
+      );
+
+      if (!validation.valid) {
+        return res.status(400).json({
+          success: false,
+          message: validation.message,
+        });
+      }
+
+      for (const [key, value] of Object.entries(
+        req.body.maintenancePermissions,
+      )) {
+        updates[`maintenancePermissions.${key}`] = value;
+      }
+    }
+
+    if (
+      updates.isActive !== undefined &&
+      typeof updates.isActive !== "boolean"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "isActive must be true or false.",
+      });
     }
 
     if (Object.keys(updates).length === 0) {
@@ -238,6 +379,7 @@ export const updateHospitalDepartment = async (req, res) => {
     });
   } catch (error) {
     const duplicateResponse = handleDuplicateError(error, res);
+
     if (duplicateResponse) return duplicateResponse;
 
     console.error("Update hospital department error:", error);
@@ -278,7 +420,10 @@ export const updateHospitalDepartmentStatus = async (req, res) => {
         hospital: hospital._id,
       },
       { $set: { isActive } },
-      { new: true, runValidators: true },
+      {
+        new: true,
+        runValidators: true,
+      },
     );
 
     if (!department) {

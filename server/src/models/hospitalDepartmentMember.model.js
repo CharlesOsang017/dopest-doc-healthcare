@@ -50,7 +50,24 @@ const hospitalDepartmentMemberSchema = new mongoose.Schema(
         type: Boolean,
         default: false,
       },
+      canCreateMaintenanceRequests: {
+        type: Boolean,
+        default: false,
+      },
+      canViewMaintenance: {
+        type: Boolean,
+        default: true,
+      },
+      canManageMaintenance: {
+        type: Boolean,
+        default: false,
+      },
+      canAssignTechnicians: {
+        type: Boolean,
+        default: false,
+      },
     },
+
     isActive: {
       type: Boolean,
       default: true,

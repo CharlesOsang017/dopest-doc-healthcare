@@ -42,12 +42,10 @@ const hospitalDepartmentSchema = new mongoose.Schema(
         type: Boolean,
         default: false,
       },
-
       canApproveOrders: {
         type: Boolean,
         default: false,
       },
-
       canViewOrders: {
         type: Boolean,
         default: true,
@@ -56,8 +54,26 @@ const hospitalDepartmentSchema = new mongoose.Schema(
         type: Boolean,
         default: false,
       },
-
       canManageInventory: {
+        type: Boolean,
+        default: false,
+      },
+    },
+
+    maintenancePermissions: {
+      canCreateMaintenanceRequests: {
+        type: Boolean,
+        default: false,
+      },
+      canViewMaintenance: {
+        type: Boolean,
+        default: true,
+      },
+      canManageMaintenance: {
+        type: Boolean,
+        default: false,
+      },
+      canAssignTechnicians: {
         type: Boolean,
         default: false,
       },

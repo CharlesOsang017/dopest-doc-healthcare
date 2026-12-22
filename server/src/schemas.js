@@ -1497,3 +1497,172 @@ export const reviewMedicalEquipmentOrderApprovalSchema = z
     notes: z.string().trim().max(1000).optional().default(""),
   })
   .strict();
+
+// CREATE MEDICAL EQUIPMENT MAINTENANCE REQUEST
+export const createMedicalEquipmentMaintenanceSchema = z
+  .object({
+    equipmentId: z
+      .string()
+      .refine(validEquipmentId, "Invalid medical equipment ID."),
+
+    orderId: z.string().refine(validEquipmentId, "Invalid equipment order ID."),
+
+    departmentId: z
+      .string()
+      .refine(validEquipmentId, "Invalid hospital department ID.")
+      .optional(),
+
+    maintenanceType: z.enum([
+      "preventive",
+      "corrective",
+      "emergency-repair",
+      "inspection",
+      "calibration",
+    ]),
+
+    priority: z
+      .enum(["low", "medium", "high", "critical"])
+      .optional()
+      .default("medium"),
+
+    issueTitle: z.string().trim().min(3).max(200),
+
+    issueDescription: z.string().trim().min(5).max(3000),
+
+    scheduledDate: z.coerce.date().optional().nullable(),
+
+    notes: z.string().trim().max(3000).optional().default(""),
+  })
+  .strict();
+
+// UPDATE MAINTENANCE SCHEDULE
+export const updateMedicalEquipmentMaintenanceScheduleSchema = z
+  .object({
+    scheduledDate: z.coerce.date(),
+
+    notes: z.string().trim().max(3000).optional(),
+  })
+  .strict();
+
+// ASSIGN OR REASSIGN MAINTENANCE TECHNICIAN
+export const assignMedicalEquipmentTechnicianSchema = z
+  .object({
+    technicianId: z
+      .string()
+      .refine(validEquipmentId, "Invalid hospital technician ID."),
+
+    notes: z.string().trim().max(3000).optional().default(""),
+  })
+  .strict();
+
+// UPDATE MAINTENANCE STATUS
+export const updateMedicalEquipmentMaintenanceStatusSchema = z
+  .object({
+    status: z.enum(["in-progress", "awaiting-parts", "completed", "cancelled"]),
+
+    workPerformed: z.string().trim().max(5000).optional(),
+
+    cancellationReason: z.string().trim().max(1000).optional(),
+
+    notes: z.string().trim().max(3000).optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.status === "completed" && !data.workPerformed?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["workPerformed"],
+        message: "Work performed is required when completing maintenance.",
+      });
+    }
+
+    if (data.status === "cancelled" && !data.cancellationReason?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["cancellationReason"],
+        message: "A cancellation reason is required.",
+      });
+    }
+  });
+
+// UPDATE MAINTENANCE REPAIR COSTS
+export const updateMedicalEquipmentMaintenanceCostSchema = z
+  .object({
+    laborCost: z.number().min(0).max(100000000000),
+
+    partsCost: z.number().min(0).max(100000000000),
+
+    additionalCost: z.number().min(0).max(100000000000).optional().default(0),
+
+    partsUsed: z
+      .array(
+        z
+          .object({
+            partName: z.string().trim().min(2).max(200),
+
+            quantity: z.number().int().min(1).max(100000),
+
+            unitCost: z.number().min(0).max(100000000000),
+          })
+          .strict(),
+      )
+      .max(100),
+  })
+  .strict();
+
+// MAINTENANCE RECORD QUERY FILTERS
+export const medicalEquipmentMaintenanceQuerySchema = z
+  .object({
+    equipmentId: z
+      .string()
+      .refine(validEquipmentId, "Invalid medical equipment ID.")
+      .optional(),
+
+    departmentId: z
+      .string()
+      .refine(validEquipmentId, "Invalid hospital department ID.")
+      .optional(),
+
+    status: z
+      .enum([
+        "scheduled",
+        "reported",
+        "assigned",
+        "in-progress",
+        "awaiting-parts",
+        "completed",
+        "cancelled",
+      ])
+      .optional(),
+
+    maintenanceType: z
+      .enum([
+        "preventive",
+        "corrective",
+        "emergency-repair",
+        "inspection",
+        "calibration",
+      ])
+      .optional(),
+
+    priority: z.enum(["low", "medium", "high", "critical"]).optional(),
+
+    startDate: z.coerce.date().optional(),
+
+    endDate: z.coerce.date().optional(),
+
+    page: z.coerce.number().int().positive().default(1),
+
+    limit: z.coerce.number().int().positive().max(100).default(20),
+
+    sortOrder: z.enum(["asc", "desc"]).default("desc"),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      !data.startDate || !data.endDate || data.endDate >= data.startDate,
+    {
+      message: "End date cannot be earlier than start date.",
+      path: ["endDate"],
+    },
+  );

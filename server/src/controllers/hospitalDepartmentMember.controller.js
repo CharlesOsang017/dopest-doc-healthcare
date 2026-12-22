@@ -37,6 +37,10 @@ const validPermissions = (permissions) => {
     "canViewOrders",
     "canViewInventory",
     "canManageInventory",
+    "canCreateMaintenanceRequests",
+    "canViewMaintenance",
+    "canManageMaintenance",
+    "canAssignTechnicians",
   ];
 
   return Object.entries(permissions).every(
@@ -135,6 +139,11 @@ export const assignHospitalDepartmentMember = async (req, res) => {
         canViewOrders: permissions?.canViewOrders ?? true,
         canViewInventory: permissions?.canViewInventory ?? false,
         canManageInventory: permissions?.canManageInventory ?? false,
+        canCreateMaintenanceRequests:
+          permissions?.canCreateMaintenanceRequests ?? false,
+        canViewMaintenance: permissions?.canViewMaintenance ?? true,
+        canManageMaintenance: permissions?.canManageMaintenance ?? false,
+        canAssignTechnicians: permissions?.canAssignTechnicians ?? false,
       },
       assignedBy: req.user._id,
     });
@@ -333,17 +342,19 @@ export const updateHospitalDepartmentMemberStatus = async (req, res) => {
     }
 
     if (isActive) {
-      const staff = await HospitalStaff.findOne({
+      const existingMember = await HospitalDepartmentMember.findOne({
+        _id: memberId,
         hospital: hospital._id,
-        user: (
-          await HospitalDepartmentMember.findOne({
-            _id: memberId,
+        department: departmentId,
+      }).select("user");
+
+      const staff = existingMember
+        ? await HospitalStaff.findOne({
             hospital: hospital._id,
-            department: departmentId,
-          }).select("user")
-        )?.user,
-        employmentStatus: "active",
-      });
+            user: existingMember.user,
+            employmentStatus: "active",
+          })
+        : null;
 
       if (!staff) {
         return res.status(403).json({

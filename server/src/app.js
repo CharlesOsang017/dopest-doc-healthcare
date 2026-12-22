@@ -48,6 +48,7 @@ import hospitalRFQRoutes from "./routes/hospitalRFQ.route.js";
 import hospitalInventoryRoutes from "./routes/hospitalInventory.route.js";
 import medicalEquipmentRoutes from "./routes/medicalEquipment.route.js";
 import medicalEquipmentOrderRoutes from "./routes/medicalEquipmentOrder.route.js";
+import medicalEquipmentMaintenanceRoutes from "./routes/medicalEquipmentMaintenance.route.js";
 
 const app = express();
 
@@ -96,6 +97,10 @@ app.use("/api/v1/chemist-profiles", chemistProfileRoutes);
 app.use("/api/v1/supplier-profiles", supplierProfileRoutes);
 app.use("/api/v1/medical-equipment", medicalEquipmentRoutes);
 app.use("/api/v1/medical-equipment-orders", medicalEquipmentOrderRoutes);
+app.use(
+  "/api/v1/medical-equipment-maintenance",
+  medicalEquipmentMaintenanceRoutes,
+);
 app.use("/api/v1/pharmacy-medicines", pharmacyMedicineRoutes);
 app.use("/api/v1/pharmacy-inventory", pharmacyInventoryRoutes);
 app.use("/api/v1/pharmacy-orders", pharmacyOrderRoutes);
