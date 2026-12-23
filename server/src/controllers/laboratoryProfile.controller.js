@@ -14,7 +14,6 @@ const calculateProfileCompletion = (profile) => {
   );
 };
 
-// Create laboratory profile
 export const createLaboratoryProfile = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {
@@ -75,7 +74,6 @@ export const createLaboratoryProfile = async (req, res) => {
   }
 };
 
-// Get own laboratory profile
 export const getMyLaboratoryProfile = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {
@@ -110,7 +108,6 @@ export const getMyLaboratoryProfile = async (req, res) => {
   }
 };
 
-// Update own laboratory profile
 export const updateLaboratoryProfile = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {

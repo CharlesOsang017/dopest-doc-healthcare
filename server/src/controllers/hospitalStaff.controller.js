@@ -27,7 +27,6 @@ const validEmploymentType = (type) =>
 const getHospital = async (userId) =>
   HospitalProfile.findOne({ user: userId }).select("_id");
 
-// REGISTER HOSPITAL STAFF
 export const createHospitalStaff = async (req, res) => {
   const session = await mongoose.startSession();
 
@@ -199,7 +198,6 @@ export const createHospitalStaff = async (req, res) => {
   }
 };
 
-// GET HOSPITAL STAFF
 export const getHospitalStaff = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -246,7 +244,6 @@ export const getHospitalStaff = async (req, res) => {
   }
 };
 
-// UPDATE STAFF EMPLOYMENT DETAILS
 export const updateHospitalStaff = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -376,7 +373,6 @@ export const updateHospitalStaff = async (req, res) => {
   }
 };
 
-// UPDATE EMPLOYMENT STATUS
 export const updateHospitalStaffStatus = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -449,7 +445,6 @@ export const updateHospitalStaffStatus = async (req, res) => {
   }
 };
 
-// PROMOTE EXISTING HOSPITAL EMPLOYEE TO STAFF ROLE
 export const promoteHospitalEmployeeToStaff = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;

@@ -15,7 +15,6 @@ const getVerifiedLaboratory = async (userId) => {
   });
 };
 
-// Create laboratory availability
 export const createLaboratoryAvailability = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {
@@ -71,7 +70,6 @@ export const createLaboratoryAvailability = async (req, res) => {
   }
 };
 
-// Get own laboratory availability
 export const getMyLaboratoryAvailability = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {

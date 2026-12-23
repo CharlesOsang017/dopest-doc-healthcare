@@ -10,7 +10,6 @@ const getLaboratoryProfile = async (userId) => {
   return LaboratoryProfile.findOne({ user: userId });
 };
 
-// Create a laboratory test
 export const createLaboratoryTest = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {
@@ -66,7 +65,6 @@ export const createLaboratoryTest = async (req, res) => {
   }
 };
 
-// Get own laboratory test catalogue
 export const getMyLaboratoryTests = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {
@@ -139,7 +137,6 @@ export const getMyLaboratoryTests = async (req, res) => {
   }
 };
 
-// Update an existing laboratory test
 export const updateLaboratoryTest = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {

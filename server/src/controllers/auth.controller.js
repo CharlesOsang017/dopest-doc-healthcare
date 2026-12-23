@@ -26,7 +26,6 @@ const createAuthToken = (user) =>
 
 export const registerUser = async (req, res) => {
   try {
-    // 1. Validate request data
     const validation = registerSchema.safeParse(req.body);
 
     if (!validation.success) {
@@ -39,7 +38,6 @@ export const registerUser = async (req, res) => {
 
     const { name, email, password, phone } = validation.data;
 
-    // 2. Check whether the email already exists
     const existingUser = await User.findOne({
       email: email.toLowerCase(),
     });

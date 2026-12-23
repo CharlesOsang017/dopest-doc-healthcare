@@ -51,7 +51,6 @@ const validPermissions = (permissions) => {
 const validDepartmentRole = (role) =>
   ["member", "department-head", "procurement-officer"].includes(role);
 
-// ASSIGN A USER TO A DEPARTMENT
 export const assignHospitalDepartmentMember = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -172,7 +171,6 @@ export const assignHospitalDepartmentMember = async (req, res) => {
   }
 };
 
-// GET DEPARTMENT MEMBERS
 export const getHospitalDepartmentMembers = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -221,7 +219,6 @@ export const getHospitalDepartmentMembers = async (req, res) => {
   }
 };
 
-// UPDATE MEMBER ROLE AND PERMISSIONS
 export const updateHospitalDepartmentMember = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -310,7 +307,6 @@ export const updateHospitalDepartmentMember = async (req, res) => {
   }
 };
 
-// ACTIVATE OR DEACTIVATE MEMBERSHIP
 export const updateHospitalDepartmentMemberStatus = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;

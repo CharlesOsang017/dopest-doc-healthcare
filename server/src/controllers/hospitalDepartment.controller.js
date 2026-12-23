@@ -49,7 +49,6 @@ const handleDuplicateError = (error, res) => {
   return null;
 };
 
-// Validate permission objects.
 const validatePermissions = (permissions, allowedKeys) => {
   if (
     permissions === null ||
@@ -83,7 +82,6 @@ const validatePermissions = (permissions, allowedKeys) => {
   };
 };
 
-// CREATE DEPARTMENT
 export const createHospitalDepartment = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -189,7 +187,6 @@ export const createHospitalDepartment = async (req, res) => {
   }
 };
 
-// GET ALL DEPARTMENTS
 export const getHospitalDepartments = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -224,7 +221,6 @@ export const getHospitalDepartments = async (req, res) => {
   }
 };
 
-// GET DEPARTMENT DETAILS
 export const getHospitalDepartmentDetails = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -264,7 +260,6 @@ export const getHospitalDepartmentDetails = async (req, res) => {
   }
 };
 
-// UPDATE DEPARTMENT
 export const updateHospitalDepartment = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
@@ -391,7 +386,6 @@ export const updateHospitalDepartment = async (req, res) => {
   }
 };
 
-// ACTIVATE OR DEACTIVATE DEPARTMENT
 export const updateHospitalDepartmentStatus = async (req, res) => {
   try {
     if (!isHospital(req, res)) return;
