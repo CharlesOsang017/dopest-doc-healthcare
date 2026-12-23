@@ -6,6 +6,7 @@ export const notifyUser = async ({
   event,
   subject,
   message,
+  smsMessage = null,
   html = null,
   channels = ["email", "sms"],
 }) => {
@@ -43,7 +44,7 @@ export const notifyUser = async ({
           recipientPhone: user.phone,
           channel: "sms",
           event,
-          message,
+          message: smsMessage || message,
         }),
       );
     }

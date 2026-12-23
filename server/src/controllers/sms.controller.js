@@ -4,6 +4,11 @@ export const testSms = async (req, res) => {
   try {
     const { to, message } = req.body;
 
+    console.log("Standalone SMS diagnostic:", {
+      recipientCount: Array.isArray(to) ? to.length : 1,
+      messageLength: message?.length,
+    });
+
     const result = await sendSms(to, message);
 
     return res.status(200).json({

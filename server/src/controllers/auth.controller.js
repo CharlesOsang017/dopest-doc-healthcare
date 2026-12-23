@@ -74,6 +74,7 @@ export const registerUser = async (req, res) => {
       event: "user-registration",
       subject: welcomeEmail.subject,
       message: welcomeEmail.text,
+      smsMessage: `Welcome to Dopest Doc Healthcare, ${user.name}! Your account has been created successfully. You can now access our healthcare services and manage your appointments through our platform. Thank you for choosing Dopest Doc Healthcare.`,
       html: welcomeEmail.html,
     }).catch((error) => {
       console.error("Registration notification error:", error.message);

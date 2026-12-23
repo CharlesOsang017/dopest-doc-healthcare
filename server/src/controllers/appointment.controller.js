@@ -539,6 +539,7 @@ export const approveAppointment = async (req, res) => {
           event: "appointment-approved",
           subject: email.subject,
           message: email.text,
+          smsMessage: `Dopest Doc: Your appointment with Dr. ${req.user.name} has been approved. Date: ${updatedAppointment.appointmentDate.toISOString().slice(0, 10)}. Time: ${updatedAppointment.startTime}.`,
           html: email.html,
         });
       } catch (error) {
@@ -636,6 +637,7 @@ export const rejectAppointment = async (req, res) => {
           event: "appointment-rejected",
           subject: email.subject,
           message: email.text,
+          smsMessage: `Dopest Doc: Your appointment request with Dr. ${req.user.name} was not approved. Please arrange another appointment through the platform.`,
           html: email.html,
         });
       } catch (error) {
@@ -767,6 +769,7 @@ export const cancelAppointment = async (req, res) => {
           event: "appointment-cancelled",
           subject: email.subject,
           message: email.text,
+          smsMessage: `Dopest Doc: Patient ${req.user.name} has cancelled their appointment with you. Date: ${updatedAppointment.appointmentDate.toISOString().slice(0, 10)}. Time: ${updatedAppointment.startTime}. Reason: ${updatedAppointment.cancellationReason || "Not provided"}.`,
           html: email.html,
         });
       } catch (error) {
@@ -1017,6 +1020,7 @@ export const rescheduleAppointment = async (req, res) => {
           event: "appointment-rescheduled",
           subject: email.subject,
           message: email.text,
+          smsMessage: `Dopest Doc: Patient ${req.user.name} has rescheduled their appointment. New date: ${updatedAppointment.appointmentDate.toISOString().slice(0, 10)}. New time: ${updatedAppointment.startTime}.`,
           html: email.html,
         });
       } catch (error) {

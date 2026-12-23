@@ -42,6 +42,16 @@ export const sendSms = async (to, message) => {
 
   let response;
 
+  console.log("Africa's Talking request diagnostic:", {
+    url,
+    username: africasTalkingConfig.username,
+    recipientCount: recipients.length,
+    recipientPrefix: recipients[0]?.slice(0, 4),
+    messageLength: message.trim().length,
+    senderIdConfigured: Boolean(africasTalkingConfig.senderId),
+    contentType: "application/x-www-form-urlencoded",
+  });
+
   try {
     response = await fetch(url, {
       method: "POST",
