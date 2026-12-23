@@ -49,6 +49,7 @@ import hospitalInventoryRoutes from "./routes/hospitalInventory.route.js";
 import medicalEquipmentRoutes from "./routes/medicalEquipment.route.js";
 import medicalEquipmentOrderRoutes from "./routes/medicalEquipmentOrder.route.js";
 import medicalEquipmentMaintenanceRoutes from "./routes/medicalEquipmentMaintenance.route.js";
+import emailRoutes from "./routes/email.route.js";
 
 const app = express();
 
@@ -128,5 +129,6 @@ app.use("/api/v1/whatsapp", whatsappWebhookRoutes);
 app.use("/api/v1/sms", smsRoutes);
 app.use("/api/v1/hospital-staff", hospitalStaffRoutes);
 app.use("/api/v1/hospital-rfqs", hospitalRFQRoutes);
+app.use("/api/v1/email", emailRoutes);
 
 export default app;
