@@ -75,6 +75,13 @@ export const deliverNotification = async ({
         html: html || undefined,
       });
     } else {
+      console.log("Registration SMS diagnostic:", {
+        event,
+        phoneLength: recipientPhone?.length,
+        phonePrefix: recipientPhone?.slice(0, 4),
+        messageLength: message?.length,
+        hasUnicode: /[^\x00-\x7F]/.test(message || ""),
+      });
       providerResponse = await sendSms(recipientPhone, message);
     }
 

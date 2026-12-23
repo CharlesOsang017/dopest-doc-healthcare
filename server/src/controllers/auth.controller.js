@@ -9,6 +9,7 @@ import {
   updateSchema,
 } from "../schemas.js";
 import { notifyUser } from "../services/notificationDispatcher.service.js";
+import { createWelcomeEmail } from "../utils/emailTemplates/authEmailTemplates.js";
 
 dotenv.config();
 
@@ -64,23 +65,20 @@ export const registerUser = async (req, res) => {
     const token = createAuthToken(user);
 
     // Send welcome email and SMS without blocking registration.
+    const welcomeEmail = createWelcomeEmail({
+      name: user.name,
+    });
+
     void notifyUser({
       userId: user._id,
       event: "user-registration",
-      subject: "Welcome to Dopest Doc Healthcare",
-      message: `Hello ${user.name}, welcome to Dopest Doc Healthcare! Your account has been created successfully. You can now access our healthcare services.`,
-      html: `
-    <div style="font-family: Arial, sans-serif; line-height: 1.6;">
-      <h2>Welcome to Dopest Doc Healthcare!</h2>
-      <p>Hello ${user.name},</p>
-      <p>Your account has been created successfully.</p>
-      <p>You can now access our healthcare services using your account.</p>
-      <p>Thank you for choosing Dopest Doc Healthcare.</p>
-    </div>
-  `,
+      subject: welcomeEmail.subject,
+      message: welcomeEmail.text,
+      html: welcomeEmail.html,
     }).catch((error) => {
       console.error("Registration notification error:", error.message);
     });
+
     // 6. Return response
     return res.status(201).json({
       success: true,

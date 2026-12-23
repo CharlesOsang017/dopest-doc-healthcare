@@ -8,6 +8,13 @@ import {
   cancelAppointmentSchema,
   rescheduleAppointmentSchema,
 } from "../schemas.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
+import {
+  createAppointmentApprovedEmail,
+  createAppointmentRejectedEmail,
+  createAppointmentCancelledEmail,
+  createAppointmentRescheduledEmail,
+} from "../utils/emailTemplates/appointmentEmailTemplates.js";
 
 const timeToMinutes = (time) => {
   const [hours, minutes] = time.split(":").map(Number);
@@ -220,6 +227,50 @@ export const bookAppointment = async (req, res) => {
       reason,
       consultationType: consultationType || "in-person",
       consultationFee: doctorProfile.consultationFee,
+    });
+
+    // Notify the patient.
+    void notifyUser({
+      userId: req.user._id,
+      event: "appointment-booked",
+      subject: "Appointment Booking Confirmation",
+      message: `Your appointment with Dr. ${doctor.name} has been booked for ${appointmentDate} at ${startTime}. Your appointment is currently pending approval.`,
+      html: `
+    <div style="font-family: Arial, sans-serif; line-height: 1.6;">
+      <h2>Appointment Booking Confirmation</h2>
+      <p>Hello ${req.user.name},</p>
+      <p>Your appointment has been successfully booked.</p>
+      <p><strong>Doctor:</strong> Dr. ${doctor.name}</p>
+      <p><strong>Date:</strong> ${appointmentDate}</p>
+      <p><strong>Time:</strong> ${startTime}</p>
+      <p><strong>Status:</strong> Pending approval</p>
+      <p>Thank you for choosing Dopest Doc Healthcare.</p>
+    </div>
+  `,
+    }).catch((error) => {
+      console.error("Patient appointment notification error:", error.message);
+    });
+
+    // Notify the doctor.
+    void notifyUser({
+      userId: doctor._id,
+      event: "new-appointment-booking",
+      subject: "New Appointment Booking",
+      message: `You have received a new appointment booking from ${req.user.name} for ${appointmentDate} at ${startTime}.`,
+      html: `
+    <div style="font-family: Arial, sans-serif; line-height: 1.6;">
+      <h2>New Appointment Booking</h2>
+      <p>Hello Dr. ${doctor.name},</p>
+      <p>A patient has booked an appointment with you.</p>
+      <p><strong>Patient:</strong> ${req.user.name}</p>
+      <p><strong>Date:</strong> ${appointmentDate}</p>
+      <p><strong>Time:</strong> ${startTime}</p>
+      <p><strong>Status:</strong> Pending approval</p>
+      <p>Please log in to your Dopest Doc Healthcare account to review it.</p>
+    </div>
+  `,
+    }).catch((error) => {
+      console.error("Doctor appointment notification error:", error.message);
     });
 
     return res.status(201).json({
@@ -464,6 +515,40 @@ export const approveAppointment = async (req, res) => {
       });
     }
 
+    // Notify the patient that their appointment has been approved.
+    void (async () => {
+      try {
+        const patient = await User.findById(updatedAppointment.patient).select(
+          "name",
+        );
+
+        if (!patient) return;
+
+        const email = createAppointmentApprovedEmail({
+          greeting: patient.name,
+          patientName: patient.name,
+          doctorName: req.user.name,
+          appointmentDate: updatedAppointment.appointmentDate
+            .toISOString()
+            .slice(0, 10),
+          startTime: updatedAppointment.startTime,
+        });
+
+        await notifyUser({
+          userId: patient._id,
+          event: "appointment-approved",
+          subject: email.subject,
+          message: email.text,
+          html: email.html,
+        });
+      } catch (error) {
+        console.error(
+          "Appointment approval notification error:",
+          error.message,
+        );
+      }
+    })();
+
     return res.status(200).json({
       success: true,
       message: "Appointment approved successfully.",
@@ -529,6 +614,37 @@ export const rejectAppointment = async (req, res) => {
       });
     }
 
+    // Notify the patient that their appointment was rejected.
+    void (async () => {
+      try {
+        const patient = await User.findById(appointment.patient).select("name");
+
+        if (!patient) return;
+
+        const email = createAppointmentRejectedEmail({
+          greeting: patient.name,
+          patientName: patient.name,
+          doctorName: req.user.name,
+          appointmentDate: appointment.appointmentDate
+            .toISOString()
+            .slice(0, 10),
+          startTime: appointment.startTime,
+        });
+
+        await notifyUser({
+          userId: patient._id,
+          event: "appointment-rejected",
+          subject: email.subject,
+          message: email.text,
+          html: email.html,
+        });
+      } catch (error) {
+        console.error(
+          "Appointment rejection notification error:",
+          error.message,
+        );
+      }
+    })();
     return res.status(200).json({
       success: true,
       message: "Appointment rejected successfully.",
@@ -625,6 +741,41 @@ export const cancelAppointment = async (req, res) => {
         message: "This appointment has already been updated.",
       });
     }
+
+    // Notify the doctor that the patient cancelled the appointment.
+    void (async () => {
+      try {
+        const doctor = await User.findById(updatedAppointment.doctor).select(
+          "name",
+        );
+
+        if (!doctor) return;
+
+        const email = createAppointmentCancelledEmail({
+          greeting: doctor.name,
+          doctorName: doctor.name,
+          patientName: req.user.name,
+          appointmentDate: updatedAppointment.appointmentDate
+            .toISOString()
+            .slice(0, 10),
+          startTime: updatedAppointment.startTime,
+          cancellationReason: updatedAppointment.cancellationReason,
+        });
+
+        await notifyUser({
+          userId: doctor._id,
+          event: "appointment-cancelled",
+          subject: email.subject,
+          message: email.text,
+          html: email.html,
+        });
+      } catch (error) {
+        console.error(
+          "Appointment cancellation notification error:",
+          error.message,
+        );
+      }
+    })();
 
     return res.status(200).json({
       success: true,
@@ -848,6 +999,33 @@ export const rescheduleAppointment = async (req, res) => {
       });
     }
 
+    // Notify the doctor that the patient rescheduled the appointment.
+    void (async () => {
+      try {
+        const email = createAppointmentRescheduledEmail({
+          greeting: doctor.name,
+          doctorName: doctor.name,
+          patientName: req.user.name,
+          appointmentDate: updatedAppointment.appointmentDate
+            .toISOString()
+            .slice(0, 10),
+          startTime: updatedAppointment.startTime,
+        });
+
+        await notifyUser({
+          userId: doctor._id,
+          event: "appointment-rescheduled",
+          subject: email.subject,
+          message: email.text,
+          html: email.html,
+        });
+      } catch (error) {
+        console.error(
+          "Appointment rescheduling notification error:",
+          error.message,
+        );
+      }
+    })();
     return res.status(200).json({
       success: true,
       message: "Appointment rescheduled successfully.",

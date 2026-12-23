@@ -30,15 +30,39 @@ export const sendSms = async (to, message) => {
 
   const url = `${africasTalkingConfig.baseUrl}/version1/messaging`;
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      apiKey: africasTalkingConfig.apiKey,
-      Accept: "application/json",
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: payload,
-  });
+  // const response = await fetch(url, {
+  //   method: "POST",
+  //   headers: {
+  //     apiKey: africasTalkingConfig.apiKey,
+  //     Accept: "application/json",
+  //     "Content-Type": "application/x-www-form-urlencoded",
+  //   },
+  //   body: payload,
+  // });
+
+  let response;
+
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        apiKey: africasTalkingConfig.apiKey,
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: payload,
+    });
+  } catch (error) {
+    console.error("Africa's Talking network error:", {
+      message: error.message,
+      cause: error.cause?.message,
+      code: error.cause?.code,
+      syscall: error.cause?.syscall,
+      hostname: error.cause?.hostname,
+    });
+
+    throw error;
+  }
 
   const responseText = await response.text();
 
