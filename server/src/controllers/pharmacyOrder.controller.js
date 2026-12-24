@@ -8,6 +8,7 @@ import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
 import PharmacyOrderAudit from "../models/pharmacyOrderAudit.model.js";
 import Prescription from "../models/prescription.model.js";
 import { createPharmacyOrderForPatient } from "../services/pharmacyOrder.service.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 const createOrderError = (status, message) => {
   const error = new Error(message);
@@ -28,6 +29,21 @@ export const createPharmacyOrder = async (req, res) => {
       patientId: req.user._id,
       orderData: req.body,
     });
+
+    if (order.pharmacy?.user) {
+      void notifyUser({
+        userId: order.pharmacy.user,
+        event: "pharmacy-order-created",
+        subject: "New Pharmacy Order - Dopest Doc Healthcare",
+        message: `A new pharmacy order ${order.orderNumber} has been placed. Please log in to your Dopest Doc Healthcare account to review it.`,
+        smsMessage: `Dopest Doc: New order ${order.orderNumber} received. Log in to your pharmacy account to review and process it.`,
+      });
+    } else {
+      console.error(
+        "Pharmacy order notification skipped: pharmacy user reference missing.",
+        { orderId: order._id },
+      );
+    }
 
     return res.status(201).json({
       success: true,
@@ -331,6 +347,17 @@ export const acceptPharmacyOrder = async (req, res) => {
       },
     ]);
 
+    // Notify the patient that the pharmacy accepted the order.
+    if (updatedOrder.patient?._id) {
+      void notifyUser({
+        userId: updatedOrder.patient._id,
+        event: "pharmacy-order-accepted",
+        subject: "Pharmacy Order Accepted - Dopest Doc Healthcare",
+        message: `Your pharmacy order ${updatedOrder.orderNumber} has been accepted by ${updatedOrder.pharmacy?.pharmacyName || "the pharmacy"}.`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${updatedOrder.orderNumber} has been accepted. The pharmacy will proceed with processing your order.`,
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: "Pharmacy order accepted successfully.",
@@ -543,6 +570,22 @@ export const rejectPharmacyOrder = async (req, res) => {
         select: "medicineName genericName strength dosageForm",
       },
     ]);
+
+    // Notify the patient after successful rejection.
+    if (rejectedOrder.patient?._id) {
+      void notifyUser({
+        userId: rejectedOrder.patient._id,
+        event: "pharmacy-order-rejected",
+        subject: "Pharmacy Order Rejected - Dopest Doc Healthcare",
+        message: `Your pharmacy order ${rejectedOrder.orderNumber} was rejected by ${rejectedOrder.pharmacy?.pharmacyName || "the pharmacy"}. Reason: ${rejectedOrder.rejectionReason || rejectionReason}`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${rejectedOrder.orderNumber} was rejected. Reason: ${rejectionReason}`,
+      });
+    } else {
+      console.error(
+        "Pharmacy order rejection notification skipped: patient reference missing.",
+        { orderId: rejectedOrder._id },
+      );
+    }
 
     return res.status(200).json({
       success: true,
@@ -802,6 +845,58 @@ export const updatePharmacyOrderProgress = async (req, res) => {
       },
     ]);
 
+    // Notify the patient about the order progress.
+    const pharmacyName = updatedOrder.pharmacy?.pharmacyName || "the pharmacy";
+
+    const orderNumber = updatedOrder.orderNumber;
+
+    const notificationMessages = {
+      processing: {
+        event: "pharmacy-order-processing",
+        subject: "Pharmacy Order Being Processed - Dopest Doc Healthcare",
+        message: `Your pharmacy order ${orderNumber} is now being processed by ${pharmacyName}.`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${orderNumber} is now being processed by ${pharmacyName}.`,
+      },
+
+      "ready-for-pickup": {
+        event: "pharmacy-order-ready-for-pickup",
+        subject: "Pharmacy Order Ready for Pickup - Dopest Doc Healthcare",
+        message: `Your pharmacy order ${orderNumber} is ready for pickup at ${pharmacyName}.`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${orderNumber} is ready for pickup at ${pharmacyName}.`,
+      },
+
+      "out-for-delivery": {
+        event: "pharmacy-order-dispatched",
+        subject: "Pharmacy Order Dispatched - Dopest Doc Healthcare",
+        message: `Your pharmacy order ${orderNumber} has been dispatched by ${pharmacyName}.${courierName ? ` Courier: ${courierName}.` : ""}${trackingNumber ? ` Tracking number: ${trackingNumber}.` : ""}${trackingUrl ? ` Track your delivery: ${trackingUrl}` : ""}`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${orderNumber} is out for delivery.${courierName ? ` Courier: ${courierName}.` : ""}${trackingNumber ? ` Tracking: ${trackingNumber}.` : ""}${trackingUrl ? ` Track: ${trackingUrl}` : ""}`,
+      },
+
+      delivered: {
+        event: "pharmacy-order-delivered",
+        subject: "Pharmacy Order Delivered - Dopest Doc Healthcare",
+        message: `Your pharmacy order ${orderNumber} has been successfully delivered by ${pharmacyName}. Thank you for choosing Dopest Doc Healthcare.`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${orderNumber} has been successfully delivered. Thank you for choosing Dopest Doc Healthcare.`,
+      },
+    };
+
+    const notification = notificationMessages[status];
+
+    if (updatedOrder.patient?._id && notification) {
+      void notifyUser({
+        userId: updatedOrder.patient._id,
+        event: notification.event,
+        subject: notification.subject,
+        message: notification.message,
+        smsMessage: notification.smsMessage,
+      });
+    } else {
+      console.error(
+        "Pharmacy order progress notification skipped: patient reference missing.",
+        { orderId: updatedOrder._id, status },
+      );
+    }
+
     return res.status(200).json({
       success: true,
       message: "Pharmacy order progress updated successfully.",
@@ -1004,13 +1099,33 @@ export const cancelPharmacyOrder = async (req, res) => {
       },
       {
         path: "pharmacy",
-        select: "pharmacyName phone email",
+        select: "pharmacyName phone email user",
+        populate: {
+          path: "user",
+          select: "_id",
+        },
       },
       {
         path: "items.medicine",
         select: "medicineName genericName strength dosageForm",
       },
     ]);
+
+    // Notify the pharmacy account about the patient cancellation.
+    if (cancelledOrder.pharmacy?.user?._id) {
+      void notifyUser({
+        userId: cancelledOrder.pharmacy.user._id,
+        event: "pharmacy-order-cancelled",
+        subject: "Pharmacy Order Cancelled - Dopest Doc Healthcare",
+        message: `Pharmacy order ${cancelledOrder.orderNumber} has been cancelled by the patient. Reason: ${cancelledOrder.cancellationReason || cancellationReason}. Stock has been restored to your inventory.`,
+        smsMessage: `Dopest Doc: Order ${cancelledOrder.orderNumber} was cancelled by the patient. Reason: ${cancellationReason}. Stock has been restored.`,
+      });
+    } else {
+      console.error(
+        "Pharmacy order cancellation notification skipped: pharmacy user reference missing.",
+        { orderId: cancelledOrder._id },
+      );
+    }
 
     return res.status(200).json({
       success: true,

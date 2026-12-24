@@ -373,7 +373,11 @@ export const createPharmacyOrderForPatient = async ({
     await createdOrder.populate([
       {
         path: "pharmacy",
-        select: "pharmacyName phone email address",
+        select: "pharmacyName phone email address user",
+        populate: {
+          path: "user",
+          select: "_id",
+        },
       },
       {
         path: "items.medicine",
