@@ -7,6 +7,7 @@ import uploadInsuranceDocumentToCloudinary from "../utils/uploadInsuranceDocumen
 import InsuranceProvider from "../models/insuranceProvider.model.js";
 import Notification from "../models/notification.model.js";
 import InsurancePlan from "../models/insurancePlan.model.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 const sendInsuranceClaimNotification = async ({
   req,
@@ -34,6 +35,14 @@ const sendInsuranceClaimNotification = async ({
         notification,
       );
     }
+
+    await notifyUser({
+      userId: recipient,
+      event: "insurance-claim-update",
+      subject: `${title} - Dopest Doc Healthcare`,
+      message,
+      smsMessage: message,
+    });
   } catch (error) {
     console.error("Insurance claim notification error:", error);
   }
@@ -617,6 +626,23 @@ export const cancelInsuranceClaim = async (req, res) => {
     });
 
     await claim.save();
+
+    // Notify the insurance provider.
+    const provider = await InsuranceProvider.findById(claim.provider).select(
+      "accountUser",
+    );
+
+    if (provider?.accountUser) {
+      await sendInsuranceClaimNotification({
+        req,
+        recipient: provider.accountUser,
+        sender: req.user._id,
+        title: "Insurance Claim Cancelled",
+        message:
+          "A patient has cancelled an insurance claim. Please log in to Dopest Doc Healthcare to review the update.",
+        claimId: claim._id,
+      });
+    }
 
     return res.status(200).json({
       success: true,
