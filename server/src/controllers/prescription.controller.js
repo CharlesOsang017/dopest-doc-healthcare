@@ -8,6 +8,7 @@ import mongoose from "mongoose";
 import { z } from "zod";
 import generatePrescriptionPdf from "../utils/prescriptionPDF.js";
 import { randomBytes, createHash } from "crypto";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 export const createPrescription = async (req, res) => {
   try {
@@ -127,6 +128,17 @@ export const createPrescription = async (req, res) => {
       items,
       notes: notes || "",
       verificationCodeHash,
+    });
+
+    // Notify the patient that a new prescription has been issued.
+    void notifyUser({
+      userId: patient._id,
+      event: "prescription-issued",
+      subject: "New Prescription Issued - Dopest Doc Healthcare",
+      message: `Hello ${patient.name}, Dr. ${req.user.name} has issued a new prescription for you. Please log in to your Dopest Doc Healthcare account to review your prescription and medication instructions.`,
+      smsMessage: `Dopest Doc: Dr. ${req.user.name} has issued a new prescription for you. Log in to your account to review it and your medication instructions.`,
+    }).catch((error) => {
+      console.error("Prescription issued notification error:", error.message);
     });
 
     return res.status(201).json({
@@ -388,6 +400,35 @@ export const cancelPrescription = async (req, res) => {
         message: "Only issued prescriptions can be cancelled.",
       });
     }
+
+    // Notify the patient that the prescription has been cancelled.
+    void (async () => {
+      try {
+        const patient = await User.findById(prescription.patient).select(
+          "name",
+        );
+
+        if (!patient) {
+          console.error(
+            "Prescription cancellation notification skipped: patient not found.",
+          );
+          return;
+        }
+
+        await notifyUser({
+          userId: patient._id,
+          event: "prescription-cancelled",
+          subject: "Prescription Cancelled - Dopest Doc Healthcare",
+          message: `Hello ${patient.name}, Dr. ${req.user.name} has cancelled your prescription. Reason: ${prescription.cancellationReason}. Please contact your doctor if you need clarification.`,
+          smsMessage: `Dopest Doc: Dr. ${req.user.name} has cancelled your prescription. Please log in to your account or contact your doctor for details.`,
+        });
+      } catch (notificationError) {
+        console.error(
+          "Prescription cancellation notification error:",
+          notificationError.message,
+        );
+      }
+    })();
 
     return res.status(200).json({
       success: true,
@@ -663,6 +704,20 @@ export const dispensePrescription = async (req, res) => {
         message: "Unable to dispense this prescription.",
       });
     }
+
+    // Notify the patient that the prescription has been dispensed.
+    void notifyUser({
+      userId: prescription.patient._id,
+      event: "prescription-dispensed",
+      subject: "Prescription Dispensed - Dopest Doc Healthcare",
+      message: `Hello ${prescription.patient.name}, your prescription issued by Dr. ${prescription.doctor.name} has been successfully dispensed. Thank you for using Dopest Doc Healthcare.`,
+      smsMessage: `Dopest Doc: Your prescription from Dr. ${prescription.doctor.name} has been dispensed successfully. Thank you for choosing Dopest Doc Healthcare.`,
+    }).catch((error) => {
+      console.error(
+        "Prescription dispensed notification error:",
+        error.message,
+      );
+    });
 
     return res.status(200).json({
       success: true,
