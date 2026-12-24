@@ -5,6 +5,7 @@ import {
   createInsurancePolicyRenewalSchema,
   reviewInsurancePolicyRenewalSchema,
 } from "../schemas.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 export const createInsurancePolicyRenewal = async (req, res) => {
   try {
@@ -82,6 +83,30 @@ export const createInsurancePolicyRenewal = async (req, res) => {
       requestedStartDate,
       requestedEndDate,
     });
+
+    // Notify administrators about the new renewal request.
+    const admins = await mongoose
+      .model("User")
+      .find({
+        role: "admin",
+        isActive: true,
+      })
+      .select("_id");
+
+    await Promise.all(
+      admins.map((admin) =>
+        notifyUser({
+          userId: admin._id,
+          event: "insurance-policy-renewal-requested",
+          subject:
+            "New Insurance Policy Renewal Request - Dopest Doc Healthcare",
+          message:
+            "A patient has submitted an insurance policy renewal request. Please log in to Dopest Doc Healthcare to review it.",
+          smsMessage:
+            "New insurance policy renewal request received. Please log in to Dopest Doc Healthcare to review it.",
+        }),
+      ),
+    );
 
     return res.status(201).json({
       success: true,
@@ -284,6 +309,20 @@ export const reviewInsurancePolicyRenewal = async (req, res) => {
     renewal.reviewNotes = validation.data.reviewNotes;
 
     await renewal.save();
+
+    const approved = renewal.status === "approved";
+
+    const message = approved
+      ? "Your insurance policy renewal request has been approved. Your policy dates have been updated."
+      : "Your insurance policy renewal request has been rejected. Please log in to Dopest Doc Healthcare to review the decision.";
+
+    await notifyUser({
+      userId: renewal.patient,
+      event: `insurance-policy-renewal-${renewal.status}`,
+      subject: `Insurance Policy Renewal ${approved ? "Approved" : "Rejected"} - Dopest Doc Healthcare`,
+      message,
+      smsMessage: message,
+    });
 
     return res.status(200).json({
       success: true,
