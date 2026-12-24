@@ -6,6 +6,7 @@ import PatientProfile from "../models/patientprofile.model.js";
 import Notification from "../models/notification.model.js";
 import { emergencyRequestSchema } from "../schemas.js";
 import User from "../models/user.model.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 const calculateDistanceKm = (lat1, lon1, lat2, lon2) => {
   const earthRadiusKm = 6371;
@@ -155,6 +156,8 @@ export const createEmergencyRequest = async (req, res) => {
       );
 
       if (eligibleDoctors.length > 0) {
+        const notificationMessage = `A patient needs emergency assistance. Severity: ${emergencyRequest.severity}. Please open Dopest Doc Healthcare to review and respond.`;
+
         const notifications = eligibleDoctors.map((doctor) => ({
           recipient: doctor.doctor,
           sender: req.user._id,
@@ -190,6 +193,19 @@ export const createEmergencyRequest = async (req, res) => {
             );
           });
         }
+
+        // Send SMS and email notifications to eligible doctors.
+        await Promise.all(
+          eligibleDoctors.map((doctor) =>
+            notifyUser({
+              userId: doctor.doctor,
+              event: "emergency-request-created",
+              subject: "New Emergency Request - Dopest Doc Healthcare",
+              message: notificationMessage,
+              smsMessage: notificationMessage,
+            }),
+          ),
+        );
       }
     } catch (dispatchError) {
       console.error("Emergency provider dispatch error:", dispatchError);
@@ -328,6 +344,52 @@ export const cancelEmergencyRequest = async (req, res) => {
         success: false,
         message: "Emergency request not found or can no longer be cancelled.",
       });
+    }
+
+    try {
+      const notificationMessage =
+        "A patient has cancelled an emergency request that was sent to you.";
+
+      const notifiedDoctors = emergencyRequest.notifiedDoctors || [];
+
+      await Promise.all(
+        notifiedDoctors.map(async (doctorId) => {
+          const notification = await Notification.create({
+            recipient: doctorId,
+            sender: req.user._id,
+            type: "emergency-update",
+            title: "Emergency request cancelled",
+            message: notificationMessage,
+            relatedEmergencyRequest: emergencyRequest._id,
+          });
+
+          const io = req.app.get("io");
+
+          if (io) {
+            io.to(`user:${doctorId}`).emit("notification:emergency-update", {
+              notificationId: notification._id,
+              type: notification.type,
+              title: notification.title,
+              message: notification.message,
+              emergencyRequestId: emergencyRequest._id,
+              createdAt: notification.createdAt,
+            });
+          }
+
+          await notifyUser({
+            userId: doctorId,
+            event: "emergency-request-cancelled",
+            subject: "Emergency Request Cancelled - Dopest Doc Healthcare",
+            message: notificationMessage,
+            smsMessage: `Dopest Doc Healthcare: ${notificationMessage}`,
+          });
+        }),
+      );
+    } catch (notificationError) {
+      console.error(
+        "Emergency cancellation notification error:",
+        notificationError,
+      );
     }
 
     return res.status(200).json({
@@ -485,6 +547,9 @@ export const acceptEmergencyRequest = async (req, res) => {
     }
 
     try {
+      const notificationMessage =
+        "A doctor has accepted your emergency request and will assist you. Please keep your phone available.";
+
       const notification = await Notification.create({
         recipient: emergencyRequest.patient,
         sender: req.user._id,
@@ -509,6 +574,14 @@ export const acceptEmergencyRequest = async (req, res) => {
           },
         );
       }
+
+      await notifyUser({
+        userId: emergencyRequest.patient,
+        event: "emergency-request-accepted",
+        subject: "Emergency Request Accepted - Dopest Doc Healthcare",
+        message: notificationMessage,
+        smsMessage: notificationMessage,
+      });
     } catch (notificationError) {
       console.error(
         "Emergency acceptance notification error:",
@@ -573,14 +646,17 @@ export const startEmergencyAssistance = async (req, res) => {
         message: "Emergency request not found or is not available to start.",
       });
     }
+
     try {
+      const notificationMessage =
+        "The assigned doctor has started assisting with your emergency.";
+
       const notification = await Notification.create({
         recipient: emergencyRequest.patient,
         sender: req.user._id,
         type: "emergency-update",
         title: "Emergency assistance started",
-        message:
-          "The assigned doctor has started assisting with your emergency.",
+        message: notificationMessage,
         relatedEmergencyRequest: emergencyRequest._id,
       });
 
@@ -599,6 +675,14 @@ export const startEmergencyAssistance = async (req, res) => {
           },
         );
       }
+
+      await notifyUser({
+        userId: emergencyRequest.patient,
+        event: "emergency-assistance-started",
+        subject: "Emergency Assistance Started - Dopest Doc Healthcare",
+        message: notificationMessage,
+        smsMessage: `Dopest Doc Healthcare: ${notificationMessage}`,
+      });
     } catch (notificationError) {
       console.error("Emergency start notification error:", notificationError);
     }
@@ -636,6 +720,8 @@ export const resolveEmergencyRequest = async (req, res) => {
       });
     }
 
+    const now = new Date();
+
     const emergencyRequest = await EmergencyRequest.findOneAndUpdate(
       {
         _id: requestId,
@@ -645,8 +731,8 @@ export const resolveEmergencyRequest = async (req, res) => {
       {
         $set: {
           status: "resolved",
-          resolvedAt: new Date(),
-          respondedAt: new Date(),
+          resolvedAt: now,
+          respondedAt: now,
         },
       },
       {
@@ -663,13 +749,15 @@ export const resolveEmergencyRequest = async (req, res) => {
     }
 
     try {
+      const notificationMessage =
+        "Your assigned doctor has marked your emergency request as resolved.";
+
       const notification = await Notification.create({
         recipient: emergencyRequest.patient,
         sender: req.user._id,
         type: "emergency-update",
         title: "Emergency request resolved",
-        message:
-          "Your assigned doctor has marked your emergency request as resolved.",
+        message: notificationMessage,
         relatedEmergencyRequest: emergencyRequest._id,
       });
 
@@ -688,6 +776,14 @@ export const resolveEmergencyRequest = async (req, res) => {
           },
         );
       }
+
+      await notifyUser({
+        userId: emergencyRequest.patient,
+        event: "emergency-request-resolved",
+        subject: "Emergency Request Resolved - Dopest Doc Healthcare",
+        message: notificationMessage,
+        smsMessage: `Dopest Doc Healthcare: ${notificationMessage}`,
+      });
     } catch (notificationError) {
       console.error(
         "Emergency resolution notification error:",
