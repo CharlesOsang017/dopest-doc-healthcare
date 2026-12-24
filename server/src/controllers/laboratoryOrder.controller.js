@@ -7,6 +7,7 @@ import { createLaboratoryOrderSchema } from "../schemas.js";
 import LaboratoryResult from "../models/laboratoryResult.model.js";
 import LaboratoryResultAmendment from "../models/laboratoryResultAmendment.model.js";
 import LaboratoryOrderAudit from "../models/laboratoryOrderAudit.model.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 export const createLaboratoryOrder = async (req, res) => {
   const session = await mongoose.startSession();
@@ -51,7 +52,6 @@ export const createLaboratoryOrder = async (req, res) => {
 
     const { laboratoryId, testIds, clinicalNotes } = validation.data;
 
-    // Reject duplicate test IDs
     if (new Set(testIds).size !== testIds.length) {
       return res.status(400).json({
         success: false,
@@ -60,28 +60,27 @@ export const createLaboratoryOrder = async (req, res) => {
     }
 
     let order = null;
+    let laboratoryProfile = null;
     let failureStatus = null;
     let failureMessage = null;
 
     await session.withTransaction(async () => {
-      // Find a verified laboratory accepting orders
-      const laboratory = await LaboratoryProfile.findOne({
+      laboratoryProfile = await LaboratoryProfile.findOne({
         _id: laboratoryId,
         isVerified: true,
         isAcceptingOrders: true,
       }).session(session);
 
-      if (!laboratory) {
+      if (!laboratoryProfile) {
         failureStatus = 404;
         failureMessage =
           "Laboratory not found, not verified, or not accepting orders.";
         return;
       }
 
-      // Retrieve all requested tests belonging to this laboratory
       const tests = await LaboratoryTest.find({
         _id: { $in: testIds },
-        laboratory: laboratory._id,
+        laboratory: laboratoryProfile._id,
         isAvailable: true,
       }).session(session);
 
@@ -92,7 +91,6 @@ export const createLaboratoryOrder = async (req, res) => {
         return;
       }
 
-      // Preserve the requested test order and snapshot current prices
       const testMap = new Map(tests.map((test) => [test._id.toString(), test]));
 
       const orderTests = testIds.map((testId) => {
@@ -105,18 +103,16 @@ export const createLaboratoryOrder = async (req, res) => {
         };
       });
 
-      // Calculate the total on the server
       const totalAmount = orderTests.reduce(
         (total, test) => total + test.price,
         0,
       );
 
-      // Create the laboratory order
       const [createdOrder] = await LaboratoryOrder.create(
         [
           {
             patient: req.user._id,
-            laboratory: laboratory._id,
+            laboratory: laboratoryProfile._id,
             tests: orderTests,
             totalAmount,
             clinicalNotes: clinicalNotes || "",
@@ -128,7 +124,6 @@ export const createLaboratoryOrder = async (req, res) => {
 
       order = createdOrder;
 
-      // Create the initial audit record in the same transaction
       await LaboratoryOrderAudit.create(
         [
           {
@@ -150,6 +145,15 @@ export const createLaboratoryOrder = async (req, res) => {
         message: failureMessage,
       });
     }
+
+    void notifyUser({
+      userId: laboratoryProfile.user,
+      event: "laboratory-order-created",
+      subject: "New Laboratory Order - Dopest Doc Healthcare",
+      message: `Hello ${laboratoryProfile.laboratoryName}, a patient has placed a new laboratory order. Please log in to your Dopest Doc Healthcare account to review and process the order.`,
+      smsMessage:
+        "Dopest Doc: Your laboratory has received a new patient order. Log in to your account to review and process it.",
+    });
 
     return res.status(201).json({
       success: true,
@@ -362,8 +366,23 @@ export const updateLaboratoryOrderStatus = async (req, res) => {
       });
     }
 
-    // Populate patient information after the transaction commits
     await order.populate("patient", "name email phone");
+
+    const isAccepted = validation.data.status === "accepted";
+
+    void notifyUser({
+      userId: order.patient._id,
+      event: `laboratory-order-${validation.data.status}`,
+      subject: isAccepted
+        ? "Laboratory Order Accepted - Dopest Doc Healthcare"
+        : "Laboratory Order Rejected - Dopest Doc Healthcare",
+      message: isAccepted
+        ? `Hello ${order.patient.name}, your laboratory order has been accepted. Please log in to your Dopest Doc Healthcare account to view the order details and next steps.`
+        : `Hello ${order.patient.name}, your laboratory order has been rejected. Please log in to your Dopest Doc Healthcare account or contact the laboratory for further information.`,
+      smsMessage: isAccepted
+        ? "Dopest Doc: Your laboratory order has been accepted. Log in to your account to view the details and next steps."
+        : "Dopest Doc: Your laboratory order has been rejected. Please log in to your account or contact the laboratory.",
+    });
 
     return res.status(200).json({
       success: true,
@@ -504,6 +523,34 @@ export const updateLaboratoryOrderProgress = async (req, res) => {
     }
 
     await order.populate("patient", "name email phone");
+
+    const progressMessages = {
+      "sample-collected": {
+        subject: "Laboratory Sample Collected - Dopest Doc Healthcare",
+        message: `Hello ${order.patient.name}, your laboratory sample has been collected. Please log in to your Dopest Doc Healthcare account to follow your order.`,
+        sms: "Dopest Doc: Your laboratory sample has been collected. Log in to your account to follow your order.",
+      },
+      processing: {
+        subject: "Laboratory Tests Processing - Dopest Doc Healthcare",
+        message: `Hello ${order.patient.name}, your laboratory tests are now being processed. Please log in to your Dopest Doc Healthcare account for updates.`,
+        sms: "Dopest Doc: Your laboratory tests are now being processed. Log in to your account for updates.",
+      },
+      completed: {
+        subject: "Laboratory Tests Completed - Dopest Doc Healthcare",
+        message: `Hello ${order.patient.name}, your laboratory tests have been completed. Please log in to your Dopest Doc Healthcare account to check for your results.`,
+        sms: "Dopest Doc: Your laboratory tests are completed. Log in to your account to check for your results.",
+      },
+    };
+
+    const notification = progressMessages[nextStatus];
+
+    void notifyUser({
+      userId: order.patient._id,
+      event: `laboratory-order-${nextStatus}`,
+      subject: notification.subject,
+      message: notification.message,
+      smsMessage: notification.sms,
+    });
 
     return res.status(200).json({
       success: true,
@@ -702,6 +749,21 @@ export const cancelLaboratoryOrder = async (req, res) => {
       return res.status(failureStatus).json({
         success: false,
         message: failureMessage,
+      });
+    }
+
+    const laboratory = await LaboratoryProfile.findById(
+      order.laboratory,
+    ).select("user laboratoryName");
+
+    if (laboratory) {
+      void notifyUser({
+        userId: laboratory.user,
+        event: "laboratory-order-cancelled",
+        subject: "Laboratory Order Cancelled - Dopest Doc Healthcare",
+        message: `Hello ${laboratory.laboratoryName}, a patient has cancelled a laboratory order. Please log in to your Dopest Doc Healthcare account to review the update.`,
+        smsMessage:
+          "Dopest Doc: A patient has cancelled a laboratory order. Log in to your laboratory account to review the update.",
       });
     }
 
@@ -919,7 +981,6 @@ export const createLaboratoryResult = async (req, res) => {
     let failureMessage = null;
 
     await session.withTransaction(async () => {
-      // Find the verified laboratory profile
       const laboratory = await LaboratoryProfile.findOne({
         user: req.user._id,
         isVerified: true,
@@ -931,7 +992,6 @@ export const createLaboratoryResult = async (req, res) => {
         return;
       }
 
-      // Find the order belonging to this laboratory
       const order = await LaboratoryOrder.findOne({
         _id: orderId,
         laboratory: laboratory._id,
@@ -943,24 +1003,20 @@ export const createLaboratoryResult = async (req, res) => {
         return;
       }
 
-      // Results can only be submitted for completed orders
       if (order.status !== "completed") {
         failureStatus = 409;
         failureMessage = "Results can only be submitted for completed orders.";
         return;
       }
 
-      // Extract ordered test names
       const orderedTestNames = order.tests.map((test) =>
         test.testName.trim().toLowerCase(),
       );
 
-      // Extract submitted test names
       const submittedTestNames = validation.data.results.map((result) =>
         result.testName.trim().toLowerCase(),
       );
 
-      // Ensure every ordered test is submitted exactly once
       if (
         new Set(submittedTestNames).size !== submittedTestNames.length ||
         submittedTestNames.length !== orderedTestNames.length ||
@@ -974,7 +1030,6 @@ export const createLaboratoryResult = async (req, res) => {
         return;
       }
 
-      // Prevent duplicate result submissions
       const existingResult = await LaboratoryResult.exists({
         order: order._id,
       }).session(session);
@@ -985,7 +1040,6 @@ export const createLaboratoryResult = async (req, res) => {
         return;
       }
 
-      // Create laboratory result
       const [createdResult] = await LaboratoryResult.create(
         [
           {
@@ -1002,7 +1056,6 @@ export const createLaboratoryResult = async (req, res) => {
 
       result = createdResult;
 
-      // Create audit entry in the same transaction
       await LaboratoryOrderAudit.create(
         [
           {
@@ -1024,6 +1077,16 @@ export const createLaboratoryResult = async (req, res) => {
         message: failureMessage,
       });
     }
+
+    void notifyUser({
+      userId: result.patient,
+      event: "laboratory-result-submitted",
+      subject: "Laboratory Results Available - Dopest Doc Healthcare",
+      message:
+        "Your laboratory results are now available. Please log in to your secure Dopest Doc Healthcare account to review them.",
+      smsMessage:
+        "Dopest Doc: Your laboratory results are now available. Log in to your secure account to review them.",
+    });
 
     return res.status(201).json({
       success: true,
@@ -1228,8 +1291,6 @@ export const createLaboratoryResultAmendment = async (req, res) => {
         });
       }
 
-      // Save the amendment separately.
-      // The original result is never modified.
       const [createdAmendment] = await LaboratoryResultAmendment.create(
         [
           {
@@ -1247,7 +1308,6 @@ export const createLaboratoryResultAmendment = async (req, res) => {
 
       amendment = createdAmendment;
 
-      // Retrieve the corresponding order for audit history.
       const order = await LaboratoryOrder.findOne({
         _id: originalResult.order,
         laboratory: laboratory._id,
@@ -1257,7 +1317,6 @@ export const createLaboratoryResultAmendment = async (req, res) => {
         throw new Error("Associated laboratory order could not be found.");
       }
 
-      // Record the amendment in the same transaction.
       await LaboratoryOrderAudit.create(
         [
           {
@@ -1280,6 +1339,16 @@ export const createLaboratoryResultAmendment = async (req, res) => {
       });
     }
 
+    void notifyUser({
+      userId: amendment.patient,
+      event: "laboratory-result-amended",
+      subject: "Laboratory Results Updated - Dopest Doc Healthcare",
+      message:
+        "Your laboratory results have been updated by the issuing laboratory. Please log in to your secure Dopest Doc Healthcare account to review the amended results.",
+      smsMessage:
+        "Dopest Doc: Your laboratory results have been updated. Log in to your secure account to review the amended results.",
+    });
+
     return res.status(201).json({
       success: true,
       message: "Laboratory result amended successfully.",
@@ -1290,7 +1359,7 @@ export const createLaboratoryResultAmendment = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: "Failed to amend laboratory result.",
+      message: "Failed to amend laboratory results.",
     });
   } finally {
     await session.endSession();
@@ -1351,6 +1420,7 @@ export const getLaboratoryResultAmendments = async (req, res) => {
       .populate("amendedBy", "name")
       .sort({ createdAt: 1 })
       .lean();
+
     const effectiveResults = result.results.map((originalItem) => {
       let currentItem = { ...originalItem };
 
@@ -1368,6 +1438,7 @@ export const getLaboratoryResultAmendments = async (req, res) => {
 
       return currentItem;
     });
+
     return res.status(200).json({
       success: true,
       originalResult: {
@@ -1567,7 +1638,6 @@ export const getLaboratoryOrderAuditHistory = async (req, res) => {
     );
     const skip = (page - 1) * limit;
 
-    // Verify that the order belongs to the requesting patient or laboratory
     let orderFilter = { _id: orderId };
 
     if (req.user.role === "patient") {
@@ -1602,7 +1672,6 @@ export const getLaboratoryOrderAuditHistory = async (req, res) => {
       });
     }
 
-    // Retrieve audit history
     const [auditHistory, total] = await Promise.all([
       LaboratoryOrderAudit.find({
         order: orderId,
@@ -1658,12 +1727,10 @@ export const getLaboratoryOrderAuditStatistics = async (req, res) => {
       });
     }
 
-    // Find all orders belonging to this laboratory
     const orderIds = await LaboratoryOrder.distinct("_id", {
       laboratory: laboratory._id,
     });
 
-    // Retrieve audit statistics and recent events
     const [actionStatistics, recentActivity] = await Promise.all([
       LaboratoryOrderAudit.aggregate([
         {
@@ -1689,7 +1756,6 @@ export const getLaboratoryOrderAuditStatistics = async (req, res) => {
         .lean(),
     ]);
 
-    // Initialize all supported audit action counts
     const statistics = {
       totalEvents: 0,
       created: 0,
@@ -1701,7 +1767,6 @@ export const getLaboratoryOrderAuditStatistics = async (req, res) => {
       cancelled: 0,
     };
 
-    // Map database aggregation results
     const actionFieldMap = {
       created: "created",
       accepted: "accepted",

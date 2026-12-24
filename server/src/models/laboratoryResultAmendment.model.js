@@ -48,6 +48,18 @@ const laboratoryResultAmendmentSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    order: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "LaboratoryOrder",
+      required: true,
+      index: true,
+    },
+    patient: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true,
+    },
     laboratory: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "LaboratoryProfile",
