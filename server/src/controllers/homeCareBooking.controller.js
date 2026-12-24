@@ -3,6 +3,7 @@ import HomeCareBooking from "../models/homeCareBooking.model.js";
 import HomeCareService from "../models/homeCareService.model.js";
 import { homeCareBookingSchema } from "../schemas.js";
 import Notification from "../models/notification.model.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 export const createHomeCareBooking = async (req, res) => {
   try {
@@ -42,6 +43,16 @@ export const createHomeCareBooking = async (req, res) => {
       provider: service.provider,
       service: service._id,
       ...bookingData,
+    });
+
+    await notifyUser({
+      userId: service.provider,
+      event: "home-care-booking-created",
+      subject: "New Home Care Booking - Dopest Doc Healthcare",
+      message:
+        "A patient has submitted a new home care booking. Please log in to Dopest Doc Healthcare to review and respond.",
+      smsMessage:
+        "New home care booking received. Please log in to Dopest Doc Healthcare to review and respond.",
     });
 
     return res.status(201).json({
@@ -186,6 +197,16 @@ export const acceptHomeCareBooking = async (req, res) => {
       );
     }
 
+    await notifyUser({
+      userId: booking.patient._id,
+      event: "home-care-booking-accepted",
+      subject: "Home Care Booking Accepted - Dopest Doc Healthcare",
+      message:
+        "Your home care booking has been accepted by the provider. Please log in to Dopest Doc Healthcare for details.",
+      smsMessage:
+        "Your home care booking has been accepted. Please check Dopest Doc Healthcare for details.",
+    });
+
     return res.status(200).json({
       success: true,
       message: "Home care booking accepted successfully.",
@@ -296,7 +317,7 @@ export const startHomeCareVisit = async (req, res) => {
         },
       },
       { new: true, runValidators: true },
-    );
+    ).populate("patient", "name email phone");
 
     if (!booking) {
       return res.status(404).json({
@@ -304,6 +325,16 @@ export const startHomeCareVisit = async (req, res) => {
         message: "Accepted home care booking not found.",
       });
     }
+
+    await notifyUser({
+      userId: booking.patient._id,
+      event: "home-care-visit-started",
+      subject: "Home Care Visit Started - Dopest Doc Healthcare",
+      message:
+        "Your assigned provider has started your home care visit. Please log in to Dopest Doc Healthcare for details.",
+      smsMessage:
+        "Your home care visit has started. Your assigned provider is attending to your booking.",
+    });
 
     return res.status(200).json({
       success: true,
@@ -349,7 +380,7 @@ export const completeHomeCareVisit = async (req, res) => {
         },
       },
       { new: true, runValidators: true },
-    );
+    ).populate("patient", "name email phone");
 
     if (!booking) {
       return res.status(404).json({
@@ -357,6 +388,16 @@ export const completeHomeCareVisit = async (req, res) => {
         message: "In-progress home care booking not found.",
       });
     }
+
+    await notifyUser({
+      userId: booking.patient._id,
+      event: "home-care-visit-completed",
+      subject: "Home Care Visit Completed - Dopest Doc Healthcare",
+      message:
+        "Your home care visit has been marked as completed by your provider.",
+      smsMessage:
+        "Your home care visit has been completed. Thank you for using Dopest Doc Healthcare.",
+    });
 
     return res.status(200).json({
       success: true,
@@ -402,7 +443,7 @@ export const cancelHomeCareBooking = async (req, res) => {
         },
       },
       { new: true, runValidators: true },
-    );
+    ).populate("provider", "name email phone");
 
     if (!booking) {
       return res.status(404).json({
@@ -410,6 +451,15 @@ export const cancelHomeCareBooking = async (req, res) => {
         message: "Pending home care booking not found.",
       });
     }
+
+    await notifyUser({
+      userId: booking.provider._id,
+      event: "home-care-booking-cancelled",
+      subject: "Home Care Booking Cancelled - Dopest Doc Healthcare",
+      message:
+        "A patient has cancelled their pending home care booking. Please log in to Dopest Doc Healthcare for details.",
+      smsMessage: "A patient has cancelled their pending home care booking.",
+    });
 
     return res.status(200).json({
       success: true,
