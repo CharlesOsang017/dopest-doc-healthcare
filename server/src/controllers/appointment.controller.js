@@ -14,6 +14,7 @@ import {
   createAppointmentRejectedEmail,
   createAppointmentCancelledEmail,
   createAppointmentRescheduledEmail,
+  createAppointmentCompletedEmail,
 } from "../utils/emailTemplates/appointmentEmailTemplates.js";
 
 const timeToMinutes = (time) => {
@@ -1115,6 +1116,46 @@ export const completeAppointment = async (req, res) => {
         message: "This appointment has already been updated.",
       });
     }
+
+    // Notify the patient that the appointment has been completed.
+    void (async () => {
+      try {
+        const patient = await User.findById(updatedAppointment.patient).select(
+          "name",
+        );
+
+        if (!patient) {
+          console.error(
+            "Appointment completion notification skipped: patient not found.",
+          );
+          return;
+        }
+
+        const completedEmail = createAppointmentCompletedEmail({
+          greeting: patient.name,
+          patientName: patient.name,
+          doctorName: req.user.name,
+          appointmentDate: updatedAppointment.appointmentDate
+            .toISOString()
+            .slice(0, 10),
+          startTime: updatedAppointment.startTime,
+        });
+
+        await notifyUser({
+          userId: patient._id,
+          event: "appointment-completed",
+          subject: completedEmail.subject,
+          message: completedEmail.text,
+          smsMessage: `Dopest Doc: Your appointment with Dr. ${req.user.name} has been marked as completed. Thank you for choosing Dopest Doc Healthcare.`,
+          html: completedEmail.html,
+        });
+      } catch (notificationError) {
+        console.error(
+          "Appointment completion notification error:",
+          notificationError.message,
+        );
+      }
+    })();
 
     return res.status(200).json({
       success: true,

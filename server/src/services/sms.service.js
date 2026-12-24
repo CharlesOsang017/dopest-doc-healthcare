@@ -2,6 +2,34 @@ import africasTalkingConfig, {
   validateAfricasTalkingConfig,
 } from "../config/africasTalking.js";
 
+const normalizePhoneNumber = (phone) => {
+  let number = String(phone)
+    .trim()
+    .replace(/[\s()-]/g, "");
+
+  // Convert Kenyan local format: 0746XXXXXX -> +254746XXXXXX
+  if (/^0[17]\d{8}$/.test(number)) {
+    return `+254${number.slice(1)}`;
+  }
+
+  // Convert Kenyan format without the plus: 254746XXXXXX
+  if (/^254[17]\d{8}$/.test(number)) {
+    return `+${number}`;
+  }
+
+  // Convert Kenyan mobile format without the country code.
+  if (/^[17]\d{8}$/.test(number)) {
+    return `+254${number}`;
+  }
+
+  // Preserve already international numbers.
+  if (/^\+[1-9]\d{7,14}$/.test(number)) {
+    return number;
+  }
+
+  throw new Error(`Invalid recipient phone number: ${phone}`);
+};
+
 export const sendSms = async (to, message) => {
   validateAfricasTalkingConfig();
 
@@ -18,9 +46,11 @@ export const sendSms = async (to, message) => {
     throw new Error("A non-empty SMS message is required.");
   }
 
+  const normalizedRecipients = recipients.map(normalizePhoneNumber);
+
   const payload = new URLSearchParams({
     username: africasTalkingConfig.username,
-    to: recipients.join(","),
+    to: normalizedRecipients.join(","),
     message: message.trim(),
   });
 
@@ -30,27 +60,13 @@ export const sendSms = async (to, message) => {
 
   const url = `${africasTalkingConfig.baseUrl}/version1/messaging`;
 
-  // const response = await fetch(url, {
-  //   method: "POST",
-  //   headers: {
-  //     apiKey: africasTalkingConfig.apiKey,
-  //     Accept: "application/json",
-  //     "Content-Type": "application/x-www-form-urlencoded",
-  //   },
-  //   body: payload,
-  // });
+  console.log("Africa's Talking request:", {
+    recipientCount: normalizedRecipients.length,
+    recipientPrefix: normalizedRecipients[0]?.slice(0, 4),
+    messageLength: message.trim().length,
+  });
 
   let response;
-
-  console.log("Africa's Talking request diagnostic:", {
-    url,
-    username: africasTalkingConfig.username,
-    recipientCount: recipients.length,
-    recipientPrefix: recipients[0]?.slice(0, 4),
-    messageLength: message.trim().length,
-    senderIdConfigured: Boolean(africasTalkingConfig.senderId),
-    contentType: "application/x-www-form-urlencoded",
-  });
 
   try {
     response = await fetch(url, {
@@ -67,8 +83,6 @@ export const sendSms = async (to, message) => {
       message: error.message,
       cause: error.cause?.message,
       code: error.cause?.code,
-      syscall: error.cause?.syscall,
-      hostname: error.cause?.hostname,
     });
 
     throw error;
@@ -88,6 +102,18 @@ export const sendSms = async (to, message) => {
     error.status = response.status;
     throw error;
   }
+
+  console.log("Africa's Talking provider response:", {
+    httpStatus: response.status,
+    message: data?.SMSMessageData?.Message,
+    recipients: data?.SMSMessageData?.Recipients?.map((recipient) => ({
+      number: recipient.number,
+      status: recipient.status,
+      statusCode: recipient.statusCode,
+      messageId: recipient.messageId,
+      cost: recipient.cost,
+    })),
+  });
 
   if (!response.ok) {
     const error = new Error(

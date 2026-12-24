@@ -161,3 +161,13 @@ export const createAppointmentRescheduledEmail = (details) =>
     message:
       "A patient has rescheduled their appointment with you. Please review the updated appointment details.",
   });
+
+export const createAppointmentCompletedEmail = (details) =>
+  createAppointmentEmail({
+    ...details,
+    title: "Appointment Completed",
+    subtitle: "Your appointment has been completed.",
+    status: "Completed",
+    message:
+      "Your doctor has marked your appointment as completed. Thank you for choosing Dopest Doc Healthcare.",
+  });
