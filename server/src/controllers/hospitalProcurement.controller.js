@@ -1,24 +1,105 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
 import { z } from "zod";
+
 import HospitalProfile from "../models/hospitalProfile.model.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
 import HospitalProcurementOrder from "../models/hospitalProcurementOrder.model.js";
 import HospitalProcurementAudit from "../models/hospitalProcurementAudit.model.js";
 import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
 import PharmacyInventoryMovement from "../models/pharmacyInventory.model.js";
+
 import { createHospitalProcurementOrder } from "../services/hospitalProcurement.service.js";
 import { getHospitalProcurementAnalytics } from "../services/hospitalProcurementAnalytics.service.js";
 import { getHospitalProcurementAccess } from "../services/hospitalProcurementAccess.service.js";
+
 import {
   releaseHospitalProcurementBudgetReservation,
   spendHospitalProcurementBudgetReservation,
 } from "../services/hospitalProcurementBudgetAccounting.service.js";
 
+import { notifyUser } from "../services/notificationDispatcher.service.js";
+
 const createProcurementError = (status, message) => {
   const error = new Error(message);
   error.status = status;
   return error;
+};
+
+const getDocumentId = (document) => {
+  if (!document) return null;
+
+  return document._id || document;
+};
+
+const notifyHospitalProcurementUser = async ({
+  hospitalId,
+  event,
+  subject,
+  message,
+}) => {
+  try {
+    const hospital = await HospitalProfile.findById(hospitalId)
+      .select("user hospitalName")
+      .lean();
+
+    if (!hospital?.user) {
+      console.error(
+        "Hospital procurement notification skipped: hospital account not found.",
+        { hospitalId, event },
+      );
+      return;
+    }
+
+    await notifyUser({
+      userId: hospital.user,
+      event,
+      subject: `${subject} - Dopest Doc Healthcare`,
+      message,
+      smsMessage: message,
+    });
+  } catch (error) {
+    console.error("Hospital procurement notification error:", {
+      event,
+      hospitalId,
+      message: error.message,
+    });
+  }
+};
+
+const notifyProcurementPharmacy = async ({
+  pharmacyId,
+  event,
+  subject,
+  message,
+}) => {
+  try {
+    const pharmacy = await ChemistProfile.findById(pharmacyId)
+      .select("user pharmacyName")
+      .lean();
+
+    if (!pharmacy?.user) {
+      console.error(
+        "Hospital procurement notification skipped: pharmacy account not found.",
+        { pharmacyId, event },
+      );
+      return;
+    }
+
+    await notifyUser({
+      userId: pharmacy.user,
+      event,
+      subject: `${subject} - Dopest Doc Healthcare`,
+      message,
+      smsMessage: message,
+    });
+  } catch (error) {
+    console.error("Pharmacy procurement notification error:", {
+      event,
+      pharmacyId,
+      message: error.message,
+    });
+  }
 };
 
 const restoreHospitalProcurementStock = async ({
@@ -113,11 +194,20 @@ const isChemist = (req, res) => {
   return true;
 };
 
+// 1. New procurement order received -> Pharmacy
+
 export const createHospitalProcurementOrderController = async (req, res) => {
   try {
     const order = await createHospitalProcurementOrder({
       user: req.user,
       orderData: req.body,
+    });
+
+    await notifyProcurementPharmacy({
+      pharmacyId: getDocumentId(order.pharmacy),
+      event: "hospital-procurement-order-created",
+      subject: "New hospital procurement order",
+      message: `You have received a new procurement order ${order.orderNumber} from ${order.hospital?.hospitalName || "a hospital"}. Please review the order in your pharmacy dashboard.`,
     });
 
     return res.status(201).json({
@@ -259,6 +349,8 @@ export const getIncomingHospitalProcurementOrders = async (req, res) => {
   }
 };
 
+// 2. Procurement order accepted -> Hospital
+
 export const acceptHospitalProcurementOrder = async (req, res) => {
   const session = await mongoose.startSession();
 
@@ -338,6 +430,7 @@ export const acceptHospitalProcurementOrder = async (req, res) => {
 
         return;
       }
+
       await HospitalProcurementAudit.create(
         [
           {
@@ -377,6 +470,13 @@ export const acceptHospitalProcurementOrder = async (req, res) => {
       },
     ]);
 
+    await notifyHospitalProcurementUser({
+      hospitalId: getDocumentId(updatedOrder.hospital),
+      event: "hospital-procurement-order-accepted",
+      subject: "Procurement order accepted",
+      message: `Your procurement order ${updatedOrder.orderNumber} has been accepted by ${updatedOrder.pharmacy?.pharmacyName || "the pharmacy"}.`,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Hospital procurement order accepted successfully.",
@@ -393,6 +493,8 @@ export const acceptHospitalProcurementOrder = async (req, res) => {
     await session.endSession();
   }
 };
+
+// 3. Procurement order rejected -> Hospital
 
 export const rejectHospitalProcurementOrder = async (req, res) => {
   const session = await mongoose.startSession();
@@ -549,6 +651,13 @@ export const rejectHospitalProcurementOrder = async (req, res) => {
       },
     ]);
 
+    await notifyHospitalProcurementUser({
+      hospitalId: getDocumentId(rejectedOrder.hospital),
+      event: "hospital-procurement-order-rejected",
+      subject: "Procurement order rejected",
+      message: `Your procurement order ${rejectedOrder.orderNumber} was rejected by ${rejectedOrder.pharmacy?.pharmacyName || "the pharmacy"}. Reason: ${validation.data.rejectionReason}`,
+    });
+
     return res.status(200).json({
       success: true,
       message:
@@ -566,6 +675,8 @@ export const rejectHospitalProcurementOrder = async (req, res) => {
     await session.endSession();
   }
 };
+
+// 4 and 5. Dispatched and delivered -> Hospital
 
 export const updateHospitalProcurementProgress = async (req, res) => {
   const session = await mongoose.startSession();
@@ -779,6 +890,24 @@ export const updateHospitalProcurementProgress = async (req, res) => {
       },
     ]);
 
+    if (status === "dispatched") {
+      await notifyHospitalProcurementUser({
+        hospitalId: getDocumentId(updatedOrder.hospital),
+        event: "hospital-procurement-order-dispatched",
+        subject: "Procurement order dispatched",
+        message: `Your procurement order ${updatedOrder.orderNumber} has been dispatched by ${updatedOrder.pharmacy?.pharmacyName || "the pharmacy"}. Courier: ${updatedOrder.courierName || "Not specified"}. Tracking number: ${updatedOrder.trackingNumber || "Not available"}.`,
+      });
+    }
+
+    if (status === "delivered") {
+      await notifyHospitalProcurementUser({
+        hospitalId: getDocumentId(updatedOrder.hospital),
+        event: "hospital-procurement-order-delivered",
+        subject: "Procurement order delivered",
+        message: `Your procurement order ${updatedOrder.orderNumber} has been marked as delivered by ${updatedOrder.pharmacy?.pharmacyName || "the pharmacy"}.`,
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: "Hospital procurement progress updated successfully.",
@@ -795,6 +924,8 @@ export const updateHospitalProcurementProgress = async (req, res) => {
     await session.endSession();
   }
 };
+
+// 6. Procurement order cancelled -> Pharmacy
 
 export const cancelHospitalProcurementOrder = async (req, res) => {
   const session = await mongoose.startSession();
@@ -934,6 +1065,13 @@ export const cancelHospitalProcurementOrder = async (req, res) => {
         message: failure.message,
       });
     }
+
+    await notifyProcurementPharmacy({
+      pharmacyId: getDocumentId(cancelledOrder.pharmacy),
+      event: "hospital-procurement-order-cancelled",
+      subject: "Hospital procurement order cancelled",
+      message: `Hospital procurement order ${cancelledOrder.orderNumber} has been cancelled by the hospital. Reason: ${validation.data.cancellationReason}`,
+    });
 
     return res.status(200).json({
       success: true,
@@ -1161,6 +1299,8 @@ export const getHospitalProcurementAnalyticsReport = async (req, res) => {
   }
 };
 
+// 7. Hospital approval granted -> Pharmacy
+
 export const approveHospitalProcurementOrder = async (req, res) => {
   const session = await mongoose.startSession();
 
@@ -1267,6 +1407,13 @@ export const approveHospitalProcurementOrder = async (req, res) => {
       approvedOrder = order;
     });
 
+    await notifyProcurementPharmacy({
+      pharmacyId: getDocumentId(approvedOrder.pharmacy),
+      event: "hospital-procurement-approval-granted",
+      subject: "Procurement order approved by hospital",
+      message: `Hospital procurement order ${approvedOrder.orderNumber} has been approved by the hospital. You can now review and accept the order.`,
+    });
+
     return res.status(200).json({
       success: true,
       message:
@@ -1284,6 +1431,8 @@ export const approveHospitalProcurementOrder = async (req, res) => {
     await session.endSession();
   }
 };
+
+// 8. Hospital approval rejected -> Pharmacy
 
 export const rejectHospitalProcurementApproval = async (req, res) => {
   const session = await mongoose.startSession();
@@ -1415,6 +1564,13 @@ export const rejectHospitalProcurementApproval = async (req, res) => {
       );
 
       rejectedOrder = updatedOrder;
+    });
+
+    await notifyProcurementPharmacy({
+      pharmacyId: getDocumentId(rejectedOrder.pharmacy),
+      event: "hospital-procurement-approval-rejected",
+      subject: "Procurement approval rejected",
+      message: `Hospital procurement order ${rejectedOrder.orderNumber} was not approved by the hospital. Reason: ${validation.data.rejectionReason}. Reserved stock has been restored.`,
     });
 
     return res.status(200).json({
