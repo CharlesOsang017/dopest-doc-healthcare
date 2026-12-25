@@ -1,19 +1,17 @@
+import SupplierProfile from "../models/supplierProfile.model.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 import { createMedicalEquipmentOrder } from "../services/medicalEquipmentOrder.service.js";
-
 import {
   getMyMedicalEquipmentOrders,
   getIncomingMedicalEquipmentOrders,
   getMedicalEquipmentOrderDetails,
   getMedicalEquipmentOrderAuditHistory,
 } from "../services/medicalEquipmentOrderManagement.service.js";
-
 import {
   acceptMedicalEquipmentOrder,
   rejectMedicalEquipmentOrder,
 } from "../services/medicalEquipmentOrderSupplier.service.js";
-
 import { updateMedicalEquipmentOrderProgress } from "../services/medicalEquipmentOrderProgress.service.js";
-
 import {
   cancelMedicalEquipmentOrder,
   approveMedicalEquipmentOrder,
@@ -30,12 +28,52 @@ const handleError = (error, res, operation) => {
   });
 };
 
+const notifyOrderUser = async ({ userId, event, subject, message }) => {
+  if (!userId) return;
+
+  await notifyUser({
+    userId,
+    event,
+    subject: `${subject} - Dopest Doc Healthcare`,
+    message,
+    smsMessage: message,
+  });
+};
+
+const notifyOrderSupplier = async ({ order, event, subject, message }) => {
+  try {
+    const supplierId = order?.supplier?._id || order?.supplier;
+
+    if (!supplierId) return;
+
+    const supplier = await SupplierProfile.findById(supplierId).select("user");
+
+    if (!supplier?.user) return;
+
+    await notifyOrderUser({
+      userId: supplier.user,
+      event,
+      subject,
+      message,
+    });
+  } catch (error) {
+    console.error("Medical equipment supplier notification error:", error);
+  }
+};
+
 // CREATE HOSPITAL EQUIPMENT ORDER
 export const createMedicalEquipmentOrderController = async (req, res) => {
   try {
     const order = await createMedicalEquipmentOrder({
       user: req.user,
       orderData: req.body,
+    });
+
+    await notifyOrderSupplier({
+      order,
+      event: "medical-equipment-order-created",
+      subject: "New Medical Equipment Order",
+      message: `Your company has received a new medical equipment order (${order.orderNumber}) from a hospital. Please log in to Dopest Doc Healthcare to review it.`,
     });
 
     return res.status(201).json({
@@ -128,6 +166,13 @@ export const acceptMedicalEquipmentOrderController = async (req, res) => {
       orderId: req.params.orderId,
     });
 
+    await notifyOrderUser({
+      userId: order.createdBy?._id || order.createdBy,
+      event: "medical-equipment-order-accepted",
+      subject: "Medical Equipment Order Accepted",
+      message: `Your medical equipment order (${order.orderNumber}) has been accepted by the supplier.`,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Medical equipment order accepted successfully.",
@@ -145,6 +190,13 @@ export const rejectMedicalEquipmentOrderController = async (req, res) => {
       user: req.user,
       orderId: req.params.orderId,
       rejectionReason: req.body.rejectionReason,
+    });
+
+    await notifyOrderUser({
+      userId: order.createdBy?._id || order.createdBy,
+      event: "medical-equipment-order-rejected",
+      subject: "Medical Equipment Order Rejected",
+      message: `Your medical equipment order (${order.orderNumber}) was rejected by the supplier. Reason: ${order.rejectionReason || req.body.rejectionReason}`,
     });
 
     return res.status(200).json({
@@ -169,6 +221,21 @@ export const updateMedicalEquipmentOrderProgressController = async (
       progressData: req.body,
     });
 
+    const progressMessages = {
+      processing: "Your medical equipment order is now being processed.",
+      "ready-for-dispatch":
+        "Your medical equipment order is ready for dispatch.",
+      dispatched: `Your medical equipment order has been dispatched. Tracking number: ${order.trackingNumber || "Check your order details"}.`,
+      delivered: "Your medical equipment order has been marked as delivered.",
+    };
+
+    await notifyOrderUser({
+      userId: order.createdBy?._id || order.createdBy,
+      event: `medical-equipment-order-${order.status}`,
+      subject: "Medical Equipment Order Update",
+      message: `${progressMessages[order.status]} Order: ${order.orderNumber}.`,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Medical equipment order progress updated successfully.",
@@ -186,6 +253,13 @@ export const cancelMedicalEquipmentOrderController = async (req, res) => {
       user: req.user,
       orderId: req.params.orderId,
       cancellationData: req.body,
+    });
+
+    await notifyOrderSupplier({
+      order,
+      event: "medical-equipment-order-cancelled",
+      subject: "Medical Equipment Order Cancelled",
+      message: `The hospital has cancelled medical equipment order (${order.orderNumber}). Reason: ${order.cancellationReason || req.body.cancellationReason}`,
     });
 
     return res.status(200).json({
@@ -208,6 +282,13 @@ export const approveMedicalEquipmentOrderController = async (req, res) => {
         ...req.body,
         decision: "approve",
       },
+    });
+
+    await notifyOrderSupplier({
+      order,
+      event: "medical-equipment-order-approved",
+      subject: "Medical Equipment Order Approved",
+      message: `The hospital has approved medical equipment order (${order.orderNumber}). You may now review and accept it.`,
     });
 
     return res.status(200).json({
@@ -233,6 +314,13 @@ export const rejectMedicalEquipmentOrderApprovalController = async (
         ...req.body,
         decision: "reject",
       },
+    });
+
+    await notifyOrderSupplier({
+      order,
+      event: "medical-equipment-order-approval-rejected",
+      subject: "Medical Equipment Order Approval Rejected",
+      message: `The hospital rejected approval for medical equipment order (${order.orderNumber}). Reason: ${order.approvalRejectionReason || req.body.notes}`,
     });
 
     return res.status(200).json({
