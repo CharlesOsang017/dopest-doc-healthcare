@@ -5,6 +5,43 @@ import LaboratoryTest from "../models/laboratoryTest.model.js";
 import LaboratorySessionBooking from "../models/laboratorySessionBooking.model.js";
 import User from "../models/user.model.js";
 import { notifyUser } from "../services/notificationDispatcher.service.js";
+import LaboratorySessionCapacity from "../models/laboratorySessionCapacity.model.js";
+
+const updateBookingAndReleaseCapacity = async ({ filter, update, session }) => {
+  const booking = await LaboratorySessionBooking.findOneAndUpdate(
+    filter,
+    update,
+    {
+      new: true,
+      session,
+    },
+  );
+
+  if (!booking) {
+    return null;
+  }
+
+  const capacityResult = await LaboratorySessionCapacity.updateOne(
+    {
+      availability: booking.availability,
+      timeSlot: booking.timeSlot,
+      appointmentDate: booking.appointmentDate,
+      bookedCount: { $gt: 0 },
+    },
+    {
+      $inc: { bookedCount: -1 },
+    },
+    { session },
+  );
+
+  if (capacityResult.modifiedCount !== 1) {
+    throw new Error(
+      "Laboratory session capacity could not be released. Transaction aborted.",
+    );
+  }
+
+  return booking;
+};
 
 export const createLaboratorySessionBooking = async (req, res) => {
   try {
@@ -169,38 +206,108 @@ export const createLaboratorySessionBooking = async (req, res) => {
 
     const dateEnd = new Date(dateStart.getTime() + 24 * 60 * 60 * 1000);
 
-    const bookedCount = await LaboratorySessionBooking.countDocuments({
+    const capacityFilter = {
       availability: availability._id,
       timeSlot: slot._id,
-      appointmentDate: {
-        $gte: dateStart,
-        $lt: dateEnd,
-      },
-      status: {
-        $in: ["pending", "confirmed"],
-      },
-    });
+      appointmentDate: dateStart,
+    };
 
-    if (bookedCount >= slot.capacity) {
+    // Find or initialize the capacity record.
+    let capacityRecord =
+      await LaboratorySessionCapacity.findOne(capacityFilter);
+
+    if (!capacityRecord) {
+      const existingBookings = await LaboratorySessionBooking.countDocuments({
+        availability: availability._id,
+        timeSlot: slot._id,
+        appointmentDate: {
+          $gte: dateStart,
+          $lt: dateEnd,
+        },
+        status: {
+          $in: ["pending", "confirmed"],
+        },
+      });
+
+      try {
+        capacityRecord = await LaboratorySessionCapacity.create({
+          ...capacityFilter,
+          bookedCount: existingBookings,
+        });
+      } catch (error) {
+        // Another request may have initialized this record first.
+        if (error.code !== 11000) {
+          throw error;
+        }
+
+        capacityRecord =
+          await LaboratorySessionCapacity.findOne(capacityFilter);
+      }
+    }
+
+    if (!capacityRecord) {
+      throw new Error("Could not initialize laboratory session capacity.");
+    }
+
+    // Atomically reserve one place.
+    const reservedCapacity = await LaboratorySessionCapacity.findOneAndUpdate(
+      {
+        _id: capacityRecord._id,
+        bookedCount: {
+          $lt: slot.capacity,
+        },
+      },
+      {
+        $inc: {
+          bookedCount: 1,
+        },
+      },
+      {
+        new: true,
+      },
+    );
+
+    if (!reservedCapacity) {
       return res.status(409).json({
         success: false,
         message: "This laboratory time slot is fully booked.",
       });
     }
 
-    const booking = await LaboratorySessionBooking.create({
-      patient: req.user._id,
-      laboratory: laboratory._id,
-      test: test._id,
-      availability: availability._id,
-      timeSlot: slot._id,
-      appointmentDate: dateStart,
-      startTime: slot.startTime,
-      endTime: slot.endTime,
-      price: test.price,
-      doctorRecommendation: doctor ? doctor._id : null,
-      patientNotes: patientNotes || "",
-    });
+    let booking;
+
+    try {
+      booking = await LaboratorySessionBooking.create({
+        patient: req.user._id,
+        laboratory: laboratory._id,
+        test: test._id,
+        availability: availability._id,
+        timeSlot: slot._id,
+        appointmentDate: dateStart,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        price: test.price,
+        doctorRecommendation: doctor ? doctor._id : null,
+        patientNotes: patientNotes || "",
+      });
+    } catch (error) {
+      // Release the reservation if booking creation fails.
+      await LaboratorySessionCapacity.updateOne(
+        {
+          _id: reservedCapacity._id,
+          bookedCount: {
+            $gt: 0,
+          },
+        },
+        {
+          $inc: {
+            bookedCount: -1,
+          },
+        },
+      );
+
+      throw error;
+    }
 
     const patientMessage =
       `Your laboratory booking for ${test.testName} at ${laboratory.laboratoryName} ` +
@@ -342,6 +449,8 @@ export const getLaboratorySessionBookingById = async (req, res) => {
 };
 
 export const cancelLaboratorySessionBooking = async (req, res) => {
+  let session;
+
   try {
     if (req.user.role !== "patient") {
       return res.status(403).json({
@@ -360,27 +469,6 @@ export const cancelLaboratorySessionBooking = async (req, res) => {
       });
     }
 
-    const booking = await LaboratorySessionBooking.findOne({
-      _id: bookingId,
-      patient: req.user._id,
-    })
-      .populate("laboratory", "laboratoryName user")
-      .populate("test", "testName");
-
-    if (!booking) {
-      return res.status(404).json({
-        success: false,
-        message: "Laboratory booking not found.",
-      });
-    }
-
-    if (!["pending", "confirmed"].includes(booking.status)) {
-      return res.status(400).json({
-        success: false,
-        message: `This booking cannot be cancelled because its status is ${booking.status}.`,
-      });
-    }
-
     if (
       cancellationReason !== undefined &&
       (typeof cancellationReason !== "string" ||
@@ -392,10 +480,50 @@ export const cancelLaboratorySessionBooking = async (req, res) => {
       });
     }
 
-    booking.status = "cancelled";
-    booking.cancellationReason = cancellationReason?.trim() || "";
+    session = await mongoose.startSession();
 
-    await booking.save();
+    let booking;
+
+    await session.withTransaction(async () => {
+      booking = await updateBookingAndReleaseCapacity({
+        filter: {
+          _id: bookingId,
+          patient: req.user._id,
+          status: { $in: ["pending", "confirmed"] },
+        },
+        update: {
+          $set: {
+            status: "cancelled",
+            cancellationReason: cancellationReason?.trim() || "",
+          },
+        },
+        session,
+      });
+    });
+
+    if (!booking) {
+      const existingBooking = await LaboratorySessionBooking.findOne({
+        _id: bookingId,
+        patient: req.user._id,
+      });
+
+      if (!existingBooking) {
+        return res.status(404).json({
+          success: false,
+          message: "Laboratory booking not found.",
+        });
+      }
+
+      return res.status(400).json({
+        success: false,
+        message: `This booking cannot be cancelled because its status is ${existingBooking.status}.`,
+      });
+    }
+
+    await booking.populate([
+      { path: "laboratory", select: "laboratoryName user" },
+      { path: "test", select: "testName" },
+    ]);
 
     if (booking.laboratory?.user) {
       const appointmentDate = new Date(
@@ -428,6 +556,10 @@ export const cancelLaboratorySessionBooking = async (req, res) => {
       success: false,
       message: "Failed to cancel laboratory session booking.",
     });
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 };
 
@@ -572,6 +704,8 @@ export const confirmLaboratorySessionBooking = async (req, res) => {
 };
 
 export const rejectLaboratorySessionBooking = async (req, res) => {
+  let session;
+
   try {
     if (req.user.role !== "laboratory") {
       return res.status(403).json({
@@ -613,29 +747,47 @@ export const rejectLaboratorySessionBooking = async (req, res) => {
       });
     }
 
-    const booking = await LaboratorySessionBooking.findOne({
-      _id: bookingId,
-      laboratory: laboratory._id,
-    }).populate("test", "testName");
+    session = await mongoose.startSession();
+
+    let booking;
+
+    await session.withTransaction(async () => {
+      booking = await updateBookingAndReleaseCapacity({
+        filter: {
+          _id: bookingId,
+          laboratory: laboratory._id,
+          status: "pending",
+        },
+        update: {
+          $set: {
+            status: "rejected",
+            rejectionReason: rejectionReason.trim(),
+          },
+        },
+        session,
+      });
+    });
 
     if (!booking) {
-      return res.status(404).json({
-        success: false,
-        message: "Laboratory session booking not found.",
+      const existingBooking = await LaboratorySessionBooking.findOne({
+        _id: bookingId,
+        laboratory: laboratory._id,
       });
-    }
 
-    if (booking.status !== "pending") {
+      if (!existingBooking) {
+        return res.status(404).json({
+          success: false,
+          message: "Laboratory session booking not found.",
+        });
+      }
+
       return res.status(400).json({
         success: false,
         message: "Only pending bookings can be rejected.",
       });
     }
 
-    booking.status = "rejected";
-    booking.rejectionReason = rejectionReason.trim();
-
-    await booking.save();
+    await booking.populate("test", "testName");
 
     const testName = booking.test?.testName || "your laboratory test";
 
@@ -663,10 +815,16 @@ export const rejectLaboratorySessionBooking = async (req, res) => {
       success: false,
       message: "Failed to reject laboratory session booking.",
     });
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 };
 
 export const completeLaboratorySessionBooking = async (req, res) => {
+  let session;
+
   try {
     if (req.user.role !== "laboratory") {
       return res.status(403).json({
@@ -708,33 +866,51 @@ export const completeLaboratorySessionBooking = async (req, res) => {
       });
     }
 
-    const booking = await LaboratorySessionBooking.findOne({
-      _id: bookingId,
-      laboratory: laboratory._id,
+    const updateFields = {
+      status: "completed",
+      completedAt: new Date(),
+    };
+
+    if (laboratoryNotes !== undefined) {
+      updateFields.laboratoryNotes = laboratoryNotes.trim();
+    }
+
+    session = await mongoose.startSession();
+
+    let booking;
+
+    await session.withTransaction(async () => {
+      booking = await updateBookingAndReleaseCapacity({
+        filter: {
+          _id: bookingId,
+          laboratory: laboratory._id,
+          status: "confirmed",
+        },
+        update: {
+          $set: updateFields,
+        },
+        session,
+      });
     });
 
     if (!booking) {
-      return res.status(404).json({
-        success: false,
-        message: "Laboratory session booking not found.",
+      const existingBooking = await LaboratorySessionBooking.findOne({
+        _id: bookingId,
+        laboratory: laboratory._id,
       });
-    }
 
-    if (booking.status !== "confirmed") {
+      if (!existingBooking) {
+        return res.status(404).json({
+          success: false,
+          message: "Laboratory session booking not found.",
+        });
+      }
+
       return res.status(400).json({
         success: false,
         message: "Only confirmed bookings can be completed.",
       });
     }
-
-    booking.status = "completed";
-    booking.completedAt = new Date();
-
-    if (laboratoryNotes !== undefined) {
-      booking.laboratoryNotes = laboratoryNotes.trim();
-    }
-
-    await booking.save();
 
     await booking.populate([
       {
@@ -782,6 +958,10 @@ export const completeLaboratorySessionBooking = async (req, res) => {
       success: false,
       message: "Failed to complete laboratory session booking.",
     });
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 };
 
