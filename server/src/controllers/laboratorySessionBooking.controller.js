@@ -3,6 +3,8 @@ import LaboratoryProfile from "../models/laboratoryPofile.model.js";
 import LaboratoryAvailability from "../models/laboratoryAvailability.model.js";
 import LaboratoryTest from "../models/laboratoryTest.model.js";
 import LaboratorySessionBooking from "../models/laboratorySessionBooking.model.js";
+import User from "../models/user.model.js";
+import { notifyUser } from "../services/notificationDispatcher.service.js";
 
 export const createLaboratorySessionBooking = async (req, res) => {
   try {
@@ -20,6 +22,7 @@ export const createLaboratorySessionBooking = async (req, res) => {
       timeSlotId,
       appointmentDate,
       patientNotes,
+      doctorRecommendation,
     } = req.body;
 
     if (
@@ -42,6 +45,30 @@ export const createLaboratorySessionBooking = async (req, res) => {
         success: false,
         message: "One or more provided IDs are invalid.",
       });
+    }
+
+    let doctor = null;
+
+    if (doctorRecommendation) {
+      if (!mongoose.Types.ObjectId.isValid(doctorRecommendation)) {
+        return res.status(400).json({
+          success: false,
+          message: "The doctor recommendation ID is invalid.",
+        });
+      }
+
+      doctor = await User.findOne({
+        _id: doctorRecommendation,
+        role: "doctor",
+        isActive: true,
+      }).select("_id");
+
+      if (!doctor) {
+        return res.status(400).json({
+          success: false,
+          message: "The selected doctor recommendation is invalid or inactive.",
+        });
+      }
     }
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate)) {
@@ -171,8 +198,36 @@ export const createLaboratorySessionBooking = async (req, res) => {
       startTime: slot.startTime,
       endTime: slot.endTime,
       price: test.price,
+      doctorRecommendation: doctor ? doctor._id : null,
       patientNotes: patientNotes || "",
     });
+
+    const patientMessage =
+      `Your laboratory booking for ${test.testName} at ${laboratory.laboratoryName} ` +
+      `on ${appointmentDate} from ${slot.startTime} to ${slot.endTime} ` +
+      `has been received and is pending confirmation.`;
+
+    const laboratoryMessage =
+      `New laboratory booking request from ${req.user.name || "a patient"} ` +
+      `for ${test.testName} on ${appointmentDate} ` +
+      `from ${slot.startTime} to ${slot.endTime}. Please review the request.`;
+
+    await Promise.all([
+      notifyUser({
+        userId: req.user._id,
+        event: "laboratory-session-booking-created",
+        subject: "Laboratory Booking Received",
+        message: patientMessage,
+        smsMessage: patientMessage,
+      }),
+      notifyUser({
+        userId: laboratory.user,
+        event: "laboratory-session-booking-created",
+        subject: "New Laboratory Booking Request",
+        message: laboratoryMessage,
+        smsMessage: laboratoryMessage,
+      }),
+    ]);
 
     return res.status(201).json({
       success: true,
@@ -308,7 +363,9 @@ export const cancelLaboratorySessionBooking = async (req, res) => {
     const booking = await LaboratorySessionBooking.findOne({
       _id: bookingId,
       patient: req.user._id,
-    });
+    })
+      .populate("laboratory", "laboratoryName user")
+      .populate("test", "testName");
 
     if (!booking) {
       return res.status(404).json({
@@ -339,6 +396,25 @@ export const cancelLaboratorySessionBooking = async (req, res) => {
     booking.cancellationReason = cancellationReason?.trim() || "";
 
     await booking.save();
+
+    if (booking.laboratory?.user) {
+      const appointmentDate = new Date(
+        booking.appointmentDate,
+      ).toLocaleDateString("en-KE");
+
+      const testName = booking.test?.testName || "Laboratory test";
+      const laboratoryName =
+        booking.laboratory.laboratoryName || "Your laboratory";
+      const reason = booking.cancellationReason || "No reason provided";
+
+      await notifyUser({
+        userId: booking.laboratory.user,
+        event: "laboratory-session-booking-cancelled",
+        subject: "Laboratory Booking Cancelled",
+        message: `A patient has cancelled a laboratory booking at ${laboratoryName}. Test: ${testName}. Date: ${appointmentDate}. Time: ${booking.startTime} - ${booking.endTime}. Reason: ${reason}.`,
+        smsMessage: `Booking cancelled: ${testName} on ${appointmentDate}, ${booking.startTime}-${booking.endTime}. Reason: ${reason}.`,
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -439,7 +515,7 @@ export const confirmLaboratorySessionBooking = async (req, res) => {
     const booking = await LaboratorySessionBooking.findOne({
       _id: bookingId,
       laboratory: laboratory._id,
-    });
+    }).populate("test", "testName");
 
     if (!booking) {
       return res.status(404).json({
@@ -460,6 +536,26 @@ export const confirmLaboratorySessionBooking = async (req, res) => {
 
     await booking.save();
 
+    const formattedDate = new Intl.DateTimeFormat("en-KE", {
+      timeZone: "Africa/Nairobi",
+      dateStyle: "long",
+    }).format(booking.appointmentDate);
+
+    const testName = booking.test?.testName || "your laboratory test";
+
+    const message =
+      `Your laboratory booking for ${testName} at ${laboratory.laboratoryName} ` +
+      `on ${formattedDate} from ${booking.startTime} to ${booking.endTime} ` +
+      `has been confirmed.`;
+
+    await notifyUser({
+      userId: booking.patient,
+      event: "laboratory-session-booking-confirmed",
+      subject: "Laboratory Booking Confirmed",
+      message,
+      smsMessage: message,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Laboratory session booking confirmed successfully.",
@@ -477,6 +573,13 @@ export const confirmLaboratorySessionBooking = async (req, res) => {
 
 export const rejectLaboratorySessionBooking = async (req, res) => {
   try {
+    if (req.user.role !== "laboratory") {
+      return res.status(403).json({
+        success: false,
+        message: "Only laboratories can reject session bookings.",
+      });
+    }
+
     const { bookingId } = req.params;
     const { rejectionReason } = req.body;
 
@@ -513,7 +616,7 @@ export const rejectLaboratorySessionBooking = async (req, res) => {
     const booking = await LaboratorySessionBooking.findOne({
       _id: bookingId,
       laboratory: laboratory._id,
-    });
+    }).populate("test", "testName");
 
     if (!booking) {
       return res.status(404).json({
@@ -534,6 +637,20 @@ export const rejectLaboratorySessionBooking = async (req, res) => {
 
     await booking.save();
 
+    const testName = booking.test?.testName || "your laboratory test";
+
+    const message =
+      `Your laboratory booking for ${testName} at ${laboratory.laboratoryName} ` +
+      `has been rejected. Reason: ${booking.rejectionReason}`;
+
+    await notifyUser({
+      userId: booking.patient,
+      event: "laboratory-session-booking-rejected",
+      subject: "Laboratory Booking Rejected",
+      message,
+      smsMessage: message,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Laboratory session booking rejected successfully.",
@@ -551,6 +668,13 @@ export const rejectLaboratorySessionBooking = async (req, res) => {
 
 export const completeLaboratorySessionBooking = async (req, res) => {
   try {
+    if (req.user.role !== "laboratory") {
+      return res.status(403).json({
+        success: false,
+        message: "Only laboratories can complete session bookings.",
+      });
+    }
+
     const { bookingId } = req.params;
     const { laboratoryNotes } = req.body;
 
@@ -612,6 +736,40 @@ export const completeLaboratorySessionBooking = async (req, res) => {
 
     await booking.save();
 
+    await booking.populate([
+      {
+        path: "patient",
+        select: "name",
+      },
+      {
+        path: "test",
+        select: "testName",
+      },
+    ]);
+
+    const appointmentDate = new Date(
+      booking.appointmentDate,
+    ).toLocaleDateString("en-KE");
+
+    const testName = booking.test?.testName || "your laboratory test";
+    const laboratoryName = laboratory.laboratoryName;
+
+    const message =
+      `Your laboratory booking for ${testName} at ${laboratoryName} ` +
+      `scheduled for ${appointmentDate} (${booking.startTime} - ${booking.endTime}) ` +
+      `has been completed.` +
+      (booking.laboratoryNotes
+        ? ` Laboratory notes: ${booking.laboratoryNotes}`
+        : "");
+
+    await notifyUser({
+      userId: booking.patient._id,
+      event: "laboratory-session-booking-completed",
+      subject: "Laboratory Booking Completed",
+      message,
+      smsMessage: `Your ${testName} booking at ${laboratoryName} has been completed.`,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Laboratory session booking completed successfully.",
@@ -629,6 +787,13 @@ export const completeLaboratorySessionBooking = async (req, res) => {
 
 export const getLaboratorySessionBookingStats = async (req, res) => {
   try {
+    if (req.user.role !== "laboratory") {
+      return res.status(403).json({
+        success: false,
+        message: "Only laboratories can access these statistics.",
+      });
+    }
+
     const laboratory = await LaboratoryProfile.findOne({
       user: req.user._id,
       isVerified: true,
@@ -641,7 +806,6 @@ export const getLaboratorySessionBookingStats = async (req, res) => {
       });
     }
 
-    // Get today's date in Nairobi timezone.
     const today = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Africa/Nairobi",
       year: "numeric",
@@ -651,7 +815,7 @@ export const getLaboratorySessionBookingStats = async (req, res) => {
 
     const startOfToday = new Date(`${today}T00:00:00+03:00`);
     const startOfTomorrow = new Date(
-      new Date(`${today}T00:00:00+03:00`).getTime() + 24 * 60 * 60 * 1000,
+      startOfToday.getTime() + 24 * 60 * 60 * 1000,
     );
 
     const statuses = [
@@ -715,13 +879,20 @@ export const getLaboratorySessionBookingStats = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: "Failed to retrieve laboratory session booking statistics.",
+      message: "Failed to retrieve laboratory booking statistics.",
     });
   }
 };
 
 export const getMyLaboratorySessionBookingStats = async (req, res) => {
   try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can access their booking statistics.",
+      });
+    }
+
     const patientId = req.user._id;
 
     const [totalBookings, statusCounts] = await Promise.all([
