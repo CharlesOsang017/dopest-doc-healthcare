@@ -27,6 +27,151 @@ app.set("io", io);
 
 io.use(socketAuth);
 
+const isValidCallId = (callId) =>
+  typeof callId === "string" && /^[0-9a-fA-F]{24}$/.test(callId);
+
+const getCallRoom = (callId) => `call:${callId}`;
+
+const normalizeDescription = (description, expectedType) => {
+  if (
+    !description ||
+    typeof description !== "object" ||
+    Array.isArray(description) ||
+    description.type !== expectedType ||
+    typeof description.sdp !== "string" ||
+    !description.sdp.trim() ||
+    description.sdp.length > 100000
+  ) {
+    return null;
+  }
+
+  return {
+    type: expectedType,
+    sdp: description.sdp,
+  };
+};
+
+const normalizeIceCandidate = (candidate) => {
+  if (
+    !candidate ||
+    typeof candidate !== "object" ||
+    Array.isArray(candidate) ||
+    typeof candidate.candidate !== "string" ||
+    candidate.candidate.length > 10000
+  ) {
+    return null;
+  }
+
+  if (
+    candidate.sdpMid !== undefined &&
+    candidate.sdpMid !== null &&
+    (typeof candidate.sdpMid !== "string" || candidate.sdpMid.length > 256)
+  ) {
+    return null;
+  }
+
+  if (
+    candidate.sdpMLineIndex !== undefined &&
+    candidate.sdpMLineIndex !== null &&
+    (!Number.isInteger(candidate.sdpMLineIndex) || candidate.sdpMLineIndex < 0)
+  ) {
+    return null;
+  }
+
+  if (
+    candidate.usernameFragment !== undefined &&
+    candidate.usernameFragment !== null &&
+    (typeof candidate.usernameFragment !== "string" ||
+      candidate.usernameFragment.length > 256)
+  ) {
+    return null;
+  }
+
+  return {
+    candidate: candidate.candidate,
+    sdpMid: candidate.sdpMid ?? null,
+    sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+    ...(candidate.usernameFragment !== undefined
+      ? { usernameFragment: candidate.usernameFragment }
+      : {}),
+  };
+};
+
+// Relay WebRTC signalling only between authenticated participants
+// who have joined the same accepted call room.
+const relayCallSignal = async (
+  socket,
+  data,
+  callback,
+  eventName,
+  fieldName,
+  normalizePayload,
+) => {
+  try {
+    const { callId } = data || {};
+
+    if (!isValidCallId(callId)) {
+      return callback?.({
+        success: false,
+        message: "Invalid call session ID.",
+      });
+    }
+
+    const room = getCallRoom(callId);
+
+    if (!socket.rooms.has(room)) {
+      return callback?.({
+        success: false,
+        message: "Join the call before exchanging signalling data.",
+      });
+    }
+
+    const callSession = await CallSession.findOne({
+      _id: callId,
+      status: "accepted",
+      $or: [{ patient: socket.user._id }, { doctor: socket.user._id }],
+    }).select("_id patient doctor");
+
+    if (!callSession) {
+      return callback?.({
+        success: false,
+        message: "Call not found, not accepted, or access denied.",
+      });
+    }
+
+    const signalPayload = normalizePayload(data?.[fieldName]);
+
+    if (!signalPayload) {
+      return callback?.({
+        success: false,
+        message: `Invalid ${fieldName} payload.`,
+      });
+    }
+
+    const fromUserId = socket.user._id.toString();
+
+    // Only send to other sockets in this authorized call room.
+    // The sender cannot choose the recipient.
+    socket.to(room).emit(eventName, {
+      callId,
+      fromUserId,
+      [fieldName]: signalPayload,
+    });
+
+    return callback?.({
+      success: true,
+      message: `${eventName} relayed successfully.`,
+    });
+  } catch (error) {
+    console.error(`${eventName} signalling error:`, error);
+
+    return callback?.({
+      success: false,
+      message: "Unable to relay call signalling data.",
+    });
+  }
+};
+
 io.on("connection", (socket) => {
   console.log(`Socket connected: ${socket.id}`);
 
@@ -136,10 +281,8 @@ io.on("connection", (socket) => {
         .populate("sender", "name role")
         .populate("receiver", "name role");
 
-      // Broadcast the message to conversation participants.
       io.to(conversationId).emit("message:new", populatedMessage);
 
-      // Create a persistent notification in MongoDB.
       try {
         const notification = await Notification.create({
           recipient: receiver,
@@ -245,6 +388,145 @@ io.on("connection", (socket) => {
     }
   });
 
+  // Join an accepted call room.
+  socket.on("call:join", async (data, callback) => {
+    try {
+      const { callId } = data || {};
+
+      if (!isValidCallId(callId)) {
+        return callback?.({
+          success: false,
+          message: "Invalid call session ID.",
+        });
+      }
+
+      const callSession = await CallSession.findOne({
+        _id: callId,
+        status: "accepted",
+        $or: [{ patient: socket.user._id }, { doctor: socket.user._id }],
+      }).select("_id patient doctor");
+
+      if (!callSession) {
+        return callback?.({
+          success: false,
+          message: "Accepted call not found or access denied.",
+        });
+      }
+
+      const room = getCallRoom(callId);
+      const alreadyJoined = socket.rooms.has(room);
+
+      const peerUserId =
+        callSession.patient.toString() === socket.user._id.toString()
+          ? callSession.doctor.toString()
+          : callSession.patient.toString();
+
+      socket.join(room);
+
+      if (!alreadyJoined) {
+        socket.to(room).emit("call:participant-joined", {
+          callId,
+          userId: socket.user._id.toString(),
+        });
+      }
+
+      return callback?.({
+        success: true,
+        message: "Successfully joined the call.",
+        callId,
+        room,
+        userId: socket.user._id.toString(),
+        peerUserId,
+      });
+    } catch (error) {
+      console.error("Call room join error:", error);
+
+      return callback?.({
+        success: false,
+        message: "Unable to join call.",
+      });
+    }
+  });
+
+  // Relay WebRTC SDP offer.
+  socket.on("call:offer", async (data, callback) => {
+    return relayCallSignal(
+      socket,
+      data,
+      callback,
+      "call:offer",
+      "offer",
+      (offer) => normalizeDescription(offer, "offer"),
+    );
+  });
+
+  // Relay WebRTC SDP answer.
+  socket.on("call:answer", async (data, callback) => {
+    return relayCallSignal(
+      socket,
+      data,
+      callback,
+      "call:answer",
+      "answer",
+      (answer) => normalizeDescription(answer, "answer"),
+    );
+  });
+
+  // Relay WebRTC ICE candidates.
+  socket.on("call:ice-candidate", async (data, callback) => {
+    return relayCallSignal(
+      socket,
+      data,
+      callback,
+      "call:ice-candidate",
+      "candidate",
+      normalizeIceCandidate,
+    );
+  });
+
+  // Leave a call room.
+  socket.on("call:leave", (data, callback) => {
+    try {
+      const { callId } = data || {};
+
+      if (!isValidCallId(callId)) {
+        return callback?.({
+          success: false,
+          message: "Invalid call session ID.",
+        });
+      }
+
+      const room = getCallRoom(callId);
+
+      if (!socket.rooms.has(room)) {
+        return callback?.({
+          success: false,
+          message: "You have not joined this call.",
+        });
+      }
+
+      socket.leave(room);
+
+      socket.to(room).emit("call:participant-left", {
+        callId,
+        userId: socket.user._id.toString(),
+      });
+
+      return callback?.({
+        success: true,
+        message: "Successfully left the call.",
+        callId,
+      });
+    } catch (error) {
+      console.error("Call room leave error:", error);
+
+      return callback?.({
+        success: false,
+        message: "Unable to leave call.",
+      });
+    }
+  });
+
   socket.on("disconnect", () => {
     console.log(`Socket disconnected: ${socket.id}`);
   });
@@ -289,7 +571,6 @@ const checkMissedCalls = async () => {
           ? missedCall.doctor._id
           : missedCall.patient._id;
 
-      // Create a persistent missed-call notification.
       try {
         const notification = await Notification.create({
           recipient: receiverId,
@@ -320,7 +601,6 @@ const checkMissedCalls = async () => {
         );
       }
 
-      // Notify the caller that the call was missed.
       io.to(`user:${missedCall.initiatedBy._id.toString()}`).emit(
         "call:missed",
         missedCall,
