@@ -133,17 +133,48 @@ export const getConversationMessages = async (req, res) => {
       });
     }
 
-    const messages = await Message.find({
-      conversation: conversation._id,
-    })
-      .populate("sender", "name role")
-      .populate("receiver", "name role")
-      .sort({ createdAt: 1 })
-      .lean();
+    // Pagination parameters.
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+
+    const limit = Math.min(
+      100,
+      Math.max(1, parseInt(req.query.limit, 10) || 30),
+    );
+
+    const skip = (page - 1) * limit;
+
+    const [messages, totalMessages] = await Promise.all([
+      Message.find({
+        conversation: conversation._id,
+      })
+        .populate("sender", "name role")
+        .populate("receiver", "name role")
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+
+      Message.countDocuments({
+        conversation: conversation._id,
+      }),
+    ]);
+
+    // Return messages in chronological order.
+    messages.reverse();
+
+    const totalPages = Math.ceil(totalMessages / limit);
 
     return res.status(200).json({
       success: true,
       count: messages.length,
+      pagination: {
+        totalMessages,
+        totalPages,
+        currentPage: page,
+        limit,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
+      },
       messages,
     });
   } catch (error) {
