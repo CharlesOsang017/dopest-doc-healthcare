@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import crypto from "crypto";
 import Appointment from "../models/appointment.model.js";
 import CallSession from "../models/callSession.model.js";
 import Notification from "../models/notification.model.js";
@@ -639,15 +640,21 @@ export const endCall = async (req, res) => {
       .populate("endedBy", "name role")
       .populate("appointment");
 
-    const receiver =
-      callSession.patient.toString() === req.user._id.toString()
-        ? callSession.doctor
-        : callSession.patient;
-
     const io = req.app.get("io");
 
     if (io) {
-      io.to(`user:${receiver.toString()}`).emit("call:ended", populatedCall);
+      const callRoom = `call:${callSession._id.toString()}`;
+      const patientRoom = `user:${callSession.patient.toString()}`;
+      const doctorRoom = `user:${callSession.doctor.toString()}`;
+
+      // Notify both participants without duplicate delivery.
+      io.to(callRoom)
+        .to(patientRoom)
+        .to(doctorRoom)
+        .emit("call:ended", populatedCall);
+
+      // Remove all connected sockets from the terminated call room.
+      io.in(callRoom).socketsLeave(callRoom);
     }
 
     return res.status(200).json({
@@ -851,9 +858,22 @@ export const getCallSessionStats = async (req, res) => {
           acceptedCalls: {
             $sum: { $cond: [{ $eq: ["$status", "accepted"] }, 1, 0] },
           },
+
           completedCalls: {
-            $sum: { $cond: [{ $eq: ["$status", "ended"] }, 1, 0] },
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ["$status", "ended"] },
+                    { $eq: ["$endReason", "completed"] },
+                  ],
+                },
+                1,
+                0,
+              ],
+            },
           },
+
           missedCalls: {
             $sum: { $cond: [{ $eq: ["$status", "missed"] }, 1, 0] },
           },
@@ -873,7 +893,16 @@ export const getCallSessionStats = async (req, res) => {
 
           totalDuration: {
             $sum: {
-              $cond: [{ $eq: ["$status", "ended"] }, "$duration", 0],
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ["$status", "ended"] },
+                    { $eq: ["$endReason", "completed"] },
+                  ],
+                },
+                { $ifNull: ["$duration", 0] },
+                0,
+              ],
             },
           },
 
@@ -990,6 +1019,7 @@ export const getCallSessionStats = async (req, res) => {
               "$missedCalls",
               "$rejectedCalls",
               "$cancelledCalls",
+              "$connectionFailedCalls",
             ],
           },
         },
@@ -1312,6 +1342,7 @@ export const getCallSessionStats = async (req, res) => {
 export const reportCallQuality = async (req, res) => {
   try {
     const { callId } = req.params;
+
     const {
       event,
       connectionQuality,
@@ -1382,6 +1413,34 @@ export const reportCallQuality = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Average packet loss must be between 0 and 100.",
+      });
+    }
+
+    // Metrics events must contain at least one meaningful measurement.
+    if (
+      event === "metrics" &&
+      connectionQuality === undefined &&
+      averageLatency === undefined &&
+      averagePacketLoss === undefined
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "A metrics event must include connection quality, average latency, or average packet loss.",
+      });
+    }
+
+    // An unknown quality value alone is not a meaningful metric.
+    if (
+      event === "metrics" &&
+      connectionQuality === "unknown" &&
+      averageLatency === undefined &&
+      averagePacketLoss === undefined
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Provide a measurable connection quality, latency, or packet loss value.",
       });
     }
 
@@ -1457,6 +1516,8 @@ export const reportCallQuality = async (req, res) => {
       recordedIssueType = "network-reconnected";
     }
 
+    // This records a temporary connection failure.
+    // Permanent termination uses reportCallConnectionFailure.
     if (event === "connection-failed") {
       recordedIssueType = "connection-failed";
     }
@@ -1499,6 +1560,269 @@ export const reportCallQuality = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to record call quality report.",
+    });
+  }
+};
+
+export const reportCallConnectionFailure = async (req, res) => {
+  try {
+    const { callId } = req.params;
+    const { description = "" } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(callId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid call ID.",
+      });
+    }
+
+    if (!["doctor", "patient"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors and patients can report call failure.",
+      });
+    }
+
+    if (typeof description !== "string" || description.length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: "Description must be a string of at most 500 characters.",
+      });
+    }
+
+    const callSession = await CallSession.findOne({
+      _id: callId,
+      $or: [{ patient: req.user._id }, { doctor: req.user._id }],
+    });
+
+    if (!callSession) {
+      return res.status(404).json({
+        success: false,
+        message: "Call session not found.",
+      });
+    }
+
+    if (!["ringing", "accepted"].includes(callSession.status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Only ringing or accepted calls can be marked as failed.",
+      });
+    }
+
+    const endedAt = new Date();
+
+    const duration = callSession.answeredAt
+      ? Math.max(
+          0,
+          Math.floor(
+            (endedAt.getTime() - callSession.answeredAt.getTime()) / 1000,
+          ),
+        )
+      : 0;
+
+    // Atomically terminate the call only if its status has not changed.
+    const updatedCall = await CallSession.findOneAndUpdate(
+      {
+        _id: callSession._id,
+        status: callSession.status,
+        $or: [{ patient: req.user._id }, { doctor: req.user._id }],
+      },
+      {
+        $set: {
+          status: "ended",
+          endedAt,
+          endedBy: req.user._id,
+          endReason: "connection-failed",
+          duration,
+        },
+        $push: {
+          "quality.qualityIssues": {
+            issueType: "connection-failed",
+            description: description.trim(),
+            reportedBy: req.user._id,
+            occurredAt: endedAt,
+          },
+        },
+      },
+      {
+        new: true,
+        runValidators: true,
+      },
+    );
+
+    if (!updatedCall) {
+      return res.status(409).json({
+        success: false,
+        message: "The call status has changed. Refresh the call session.",
+      });
+    }
+
+    const populatedCall = await CallSession.findById(updatedCall._id)
+      .populate("patient", "name role")
+      .populate("doctor", "name role")
+      .populate("initiatedBy", "name role")
+      .populate("endedBy", "name role")
+      .populate("appointment");
+
+    const io = req.app.get("io");
+
+    if (io) {
+      const callRoom = `call:${updatedCall._id.toString()}`;
+      const patientRoom = `user:${updatedCall.patient.toString()}`;
+      const doctorRoom = `user:${updatedCall.doctor.toString()}`;
+
+      // Notify both participants without duplicate delivery.
+      io.to(callRoom)
+        .to(patientRoom)
+        .to(doctorRoom)
+        .emit("call:ended", populatedCall);
+
+      // Remove every connected socket from the terminated call room.
+      io.in(callRoom).socketsLeave(callRoom);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Call marked as failed due to connection problems.",
+      callSession: populatedCall,
+    });
+  } catch (error) {
+    console.error("Report call connection failure error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to record call connection failure.",
+    });
+  }
+};
+
+export const getIceServerConfiguration = async (req, res) => {
+  try {
+    if (!["doctor", "patient"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only doctors and patients can access call configuration.",
+      });
+    }
+
+    const meteredDomain = process.env.METERED_DOMAIN?.trim();
+    const meteredApiKey = process.env.METERED_API_KEY?.trim();
+
+    if (!meteredDomain || !meteredApiKey) {
+      return res.status(503).json({
+        success: false,
+        message: "Metered TURN configuration is missing.",
+      });
+    }
+
+    let normalizedDomain;
+
+    try {
+      normalizedDomain = new URL(meteredDomain);
+
+      if (
+        normalizedDomain.protocol !== "https:" ||
+        normalizedDomain.hostname !== normalizedDomain.hostname.toLowerCase() ||
+        !normalizedDomain.hostname.endsWith(".metered.live") ||
+        normalizedDomain.username ||
+        normalizedDomain.password ||
+        normalizedDomain.port ||
+        normalizedDomain.search ||
+        normalizedDomain.hash
+      ) {
+        throw new Error("Invalid Metered domain.");
+      }
+    } catch {
+      return res.status(500).json({
+        success: false,
+        message: "Metered domain configuration is invalid.",
+      });
+    }
+
+    const apiUrl = new URL("/api/v1/turn/credentials", normalizedDomain.origin);
+
+    apiUrl.searchParams.set("apiKey", meteredApiKey);
+
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => controller.abort(), 10000);
+
+    let meteredResponse;
+
+    try {
+      meteredResponse = await fetch(apiUrl, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!meteredResponse.ok) {
+      console.error(
+        "Metered TURN API returned status:",
+        meteredResponse.status,
+      );
+
+      return res.status(502).json({
+        success: false,
+        message: "Unable to retrieve TURN configuration from Metered.",
+      });
+    }
+
+    const iceServers = await meteredResponse.json();
+
+    if (
+      !Array.isArray(iceServers) ||
+      iceServers.length === 0 ||
+      !iceServers.every(
+        (server) =>
+          server &&
+          typeof server === "object" &&
+          !Array.isArray(server) &&
+          (typeof server.urls === "string" ||
+            (Array.isArray(server.urls) &&
+              server.urls.length > 0 &&
+              server.urls.every((url) => typeof url === "string"))) &&
+          (!server.username || typeof server.username === "string") &&
+          (!server.credential || typeof server.credential === "string"),
+      )
+    ) {
+      return res.status(502).json({
+        success: false,
+        message: "Metered returned an invalid ICE server configuration.",
+      });
+    }
+
+    const turnConfigured = iceServers.some((server) => {
+      const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+
+      return urls.some((url) => /^turns?:/i.test(url));
+    });
+
+    if (!turnConfigured) {
+      return res.status(502).json({
+        success: false,
+        message: "Metered did not return any TURN relay servers.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      iceServers,
+      turnConfigured: true,
+      provider: "metered",
+      message: "Metered ICE server configuration retrieved successfully.",
+    });
+  } catch (error) {
+    console.error("Get ICE server configuration error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve ICE server configuration.",
     });
   }
 };
