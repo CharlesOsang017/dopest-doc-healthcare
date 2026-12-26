@@ -91,6 +91,57 @@ const doctorProfileSchema = new mongoose.Schema(
       default: "",
     },
 
+    // Doctor's primary practice address.
+    address: {
+      street: {
+        type: String,
+        trim: true,
+        maxlength: 200,
+        default: "",
+      },
+      city: {
+        type: String,
+        trim: true,
+        maxlength: 100,
+        default: "",
+      },
+      county: {
+        type: String,
+        trim: true,
+        maxlength: 100,
+        default: "",
+      },
+      country: {
+        type: String,
+        trim: true,
+        maxlength: 100,
+        default: "Kenya",
+      },
+    },
+
+    // GeoJSON coordinates: [longitude, latitude].
+    location: {
+      type: {
+        type: String,
+        enum: ["Point"],
+      },
+      coordinates: {
+        type: [Number],
+        validate: {
+          validator: (value) =>
+            value.length === 2 &&
+            Number.isFinite(value[0]) &&
+            Number.isFinite(value[1]) &&
+            value[0] >= -180 &&
+            value[0] <= 180 &&
+            value[1] >= -90 &&
+            value[1] <= 90,
+          message:
+            "Location coordinates must contain valid longitude and latitude.",
+        },
+      },
+    },
+
     profileCompleted: {
       type: Boolean,
       default: false,
@@ -100,6 +151,9 @@ const doctorProfileSchema = new mongoose.Schema(
     timestamps: true,
   },
 );
+
+// Geospatial index for nearby-doctor searches.
+doctorProfileSchema.index({ location: "2dsphere" });
 
 const DoctorProfile = mongoose.model("DoctorProfile", doctorProfileSchema);
 

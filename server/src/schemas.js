@@ -99,6 +99,24 @@ export const doctorProfileSchema = z
     bio: z.string().trim().max(1000).optional(),
 
     languages: z.array(z.string().trim().min(2).max(50)).optional(),
+
+    address: z
+      .object({
+        street: z.string().trim().max(200).optional(),
+        city: z.string().trim().max(100).optional(),
+        county: z.string().trim().max(100).optional(),
+        country: z.string().trim().max(100).optional(),
+      })
+      .strict()
+      .optional(),
+
+    coordinates: z
+      .object({
+        latitude: z.number().min(-90).max(90),
+        longitude: z.number().min(-180).max(180),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -133,8 +151,11 @@ export const weeklyScheduleSchema = z
           })
           .strict(),
       )
-      .max(7),
+      .max(7)
+      .optional(),
+
     slotDuration: z.number().int().min(5).max(240).optional(),
+
     isAcceptingAppointments: z.boolean().optional(),
   })
   .strict();

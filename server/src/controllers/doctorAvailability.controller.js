@@ -53,18 +53,30 @@ export const updateDoctorAvailability = async (req, res) => {
       });
     }
 
-    const scheduleError = validateSchedule(validation.data.weeklySchedule);
+    const updateData = validation.data;
 
-    if (scheduleError) {
+    if (Object.keys(updateData).length === 0) {
       return res.status(400).json({
         success: false,
-        message: scheduleError,
+        message: "Provide at least one availability field to update.",
       });
+    }
+
+    // Validate weekly schedule only when supplied.
+    if (updateData.weeklySchedule !== undefined) {
+      const scheduleError = validateSchedule(updateData.weeklySchedule);
+
+      if (scheduleError) {
+        return res.status(400).json({
+          success: false,
+          message: scheduleError,
+        });
+      }
     }
 
     const availability = await DoctorAvailability.findOneAndUpdate(
       { doctor: req.user._id },
-      { $set: validation.data },
+      { $set: updateData },
       {
         new: true,
         upsert: true,
