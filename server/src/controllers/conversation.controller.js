@@ -46,17 +46,38 @@ export const createOrGetConversation = async (req, res) => {
       appointment: appointment._id,
     });
 
+    let created = false;
+
     if (!conversation) {
-      conversation = await Conversation.create({
-        appointment: appointment._id,
-        patient: appointment.patient,
-        doctor: appointment.doctor,
-      });
+      try {
+        conversation = await Conversation.create({
+          appointment: appointment._id,
+          patient: appointment.patient,
+          doctor: appointment.doctor,
+        });
+
+        created = true;
+      } catch (creationError) {
+        // Another request may have created the conversation first.
+        if (creationError.code !== 11000) {
+          throw creationError;
+        }
+
+        conversation = await Conversation.findOne({
+          appointment: appointment._id,
+        });
+
+        if (!conversation) {
+          throw creationError;
+        }
+      }
     }
 
-    return res.status(200).json({
+    return res.status(created ? 201 : 200).json({
       success: true,
-      message: "Conversation retrieved successfully.",
+      message: created
+        ? "Conversation created successfully."
+        : "Conversation retrieved successfully.",
       conversation,
     });
   } catch (error) {
