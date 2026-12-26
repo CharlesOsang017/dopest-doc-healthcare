@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import Conversation from "../models/conversation.model.js";
 import Message from "../models/message.model.js";
+import Notification from "../models/notification.model.js";
 
 export const sendMessage = async (req, res) => {
   try {
@@ -44,6 +45,7 @@ export const sendMessage = async (req, res) => {
         ? conversation.doctor
         : conversation.patient;
 
+    // Save the message.
     const message = await Message.create({
       conversation: conversation._id,
       sender: req.user._id,
@@ -51,15 +53,52 @@ export const sendMessage = async (req, res) => {
       content: content.trim(),
     });
 
+    // Update conversation metadata.
     conversation.lastMessage = content.trim();
-    conversation.lastMessageAt = new Date();
+    conversation.lastMessageAt = message.createdAt;
 
     await conversation.save();
+
+    // Populate message details.
+    const populatedMessage = await Message.findById(message._id)
+      .populate("sender", "name role")
+      .populate("receiver", "name role")
+      .lean();
+
+    // Emit real-time message to the conversation room.
+    const io = req.app.get("io");
+
+    if (io) {
+      io.to(conversation._id.toString()).emit("message:new", populatedMessage);
+    }
+
+    // Create persistent notification.
+    try {
+      const notification = await Notification.create({
+        recipient: receiverId,
+        sender: req.user._id,
+        type: "new-message",
+        title: "New message",
+        message: content.trim().slice(0, 200),
+        relatedConversation: conversation._id,
+        relatedMessage: message._id,
+      });
+
+      // Notify the receiver's private Socket.IO room.
+      if (io) {
+        io.to(`user:${receiverId.toString()}`).emit(
+          "notification:new-message",
+          notification,
+        );
+      }
+    } catch (notificationError) {
+      console.error("Message notification creation error:", notificationError);
+    }
 
     return res.status(201).json({
       success: true,
       message: "Message sent successfully.",
-      data: message,
+      data: populatedMessage,
     });
   } catch (error) {
     console.error("Send message error:", error);
@@ -140,6 +179,8 @@ export const markConversationMessagesAsRead = async (req, res) => {
       });
     }
 
+    const readAt = new Date();
+
     const result = await Message.updateMany(
       {
         conversation: conversation._id,
@@ -149,10 +190,30 @@ export const markConversationMessagesAsRead = async (req, res) => {
       {
         $set: {
           isRead: true,
-          readAt: new Date(),
+          readAt,
         },
       },
     );
+
+    // Identify the other conversation participant.
+    const readerId = req.user._id.toString();
+
+    const receiverId =
+      conversation.patient.toString() === readerId
+        ? conversation.doctor
+        : conversation.patient;
+
+    // Broadcast read receipt to the conversation room.
+    const io = req.app.get("io");
+
+    if (io && result.modifiedCount > 0) {
+      io.to(conversation._id.toString()).emit("messages:read", {
+        conversationId: conversation._id.toString(),
+        readerId,
+        readAt,
+        count: result.modifiedCount,
+      });
+    }
 
     return res.status(200).json({
       success: true,
