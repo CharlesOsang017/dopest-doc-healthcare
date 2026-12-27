@@ -26,6 +26,7 @@ const pharmacyOrderAuditSchema = new mongoose.Schema(
         "out-for-delivery",
         "delivered",
         "cancelled",
+        "courier-assigned",
       ],
       required: true,
     },

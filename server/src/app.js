@@ -50,6 +50,8 @@ import medicalEquipmentRoutes from "./routes/medicalEquipment.route.js";
 import medicalEquipmentOrderRoutes from "./routes/medicalEquipmentOrder.route.js";
 import medicalEquipmentMaintenanceRoutes from "./routes/medicalEquipmentMaintenance.route.js";
 import emailRoutes from "./routes/email.route.js";
+import courierRoutes from "./routes/courier.route.js";
+import deliveryTrackingRoutes from "./routes/deliveryTracking.route.js";
 
 const app = express();
 
@@ -130,5 +132,7 @@ app.use("/api/v1/sms", smsRoutes);
 app.use("/api/v1/hospital-staff", hospitalStaffRoutes);
 app.use("/api/v1/hospital-rfqs", hospitalRFQRoutes);
 app.use("/api/v1/email", emailRoutes);
+app.use("/api/v1/couriers", courierRoutes);
+app.use("/api/v1/delivery-tracking", deliveryTrackingRoutes);
 
 export default app;

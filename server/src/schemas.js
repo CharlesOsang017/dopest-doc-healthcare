@@ -14,6 +14,37 @@ export const loginSchema = z.object({
   password: z.string().min(1),
 });
 
+export const createCourierSchema = z
+  .object({
+    name: z.string().trim().min(2).max(100),
+    email: z.string().trim().email().toLowerCase(),
+    password: z.string().min(8).max(100),
+    phone: z
+      .string()
+      .trim()
+      .regex(/^(?:\+?254|0)?[17]\d{8}$/, "Enter a valid Kenyan phone number.")
+      .transform((phone) => {
+        const digits = phone.replace(/\D/g, "");
+
+        if (digits.startsWith("254")) {
+          return `+${digits}`;
+        }
+
+        if (digits.startsWith("0")) {
+          return `+254${digits.slice(1)}`;
+        }
+
+        return `+254${digits}`;
+      }),
+  })
+  .strict();
+
+export const updateCourierStatusSchema = z
+  .object({
+    isActive: z.boolean(),
+  })
+  .strict();
+
 export const requestWhatsAppVerificationSchema = z
   .object({
     phone: z

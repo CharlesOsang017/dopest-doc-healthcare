@@ -53,6 +53,7 @@ const userSchema = new mongoose.Schema(
         "chemist",
         "admin",
         "laboratory",
+        "courier",
       ],
       default: "patient",
       required: true,

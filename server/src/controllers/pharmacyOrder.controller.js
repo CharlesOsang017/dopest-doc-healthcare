@@ -9,6 +9,7 @@ import PharmacyOrderAudit from "../models/pharmacyOrderAudit.model.js";
 import Prescription from "../models/prescription.model.js";
 import { createPharmacyOrderForPatient } from "../services/pharmacyOrder.service.js";
 import { notifyUser } from "../services/notificationDispatcher.service.js";
+import User from "../models/user.model.js";
 
 const createOrderError = (status, message) => {
   const error = new Error(message);
@@ -598,6 +599,227 @@ export const rejectPharmacyOrder = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to reject pharmacy order.",
+    });
+  } finally {
+    await session.endSession();
+  }
+};
+
+export const assignPharmacyOrderCourier = async (req, res) => {
+  const session = await mongoose.startSession();
+
+  try {
+    if (req.user.role !== "chemist") {
+      return res.status(403).json({
+        success: false,
+        message: "Only verified pharmacies can assign couriers.",
+      });
+    }
+
+    const { orderId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid pharmacy order ID.",
+      });
+    }
+
+    const schema = z
+      .object({
+        courierId: z
+          .string()
+          .trim()
+          .refine(
+            (value) => mongoose.Types.ObjectId.isValid(value),
+            "Invalid courier ID.",
+          ),
+      })
+      .strict();
+
+    const validation = schema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid courier assignment information.",
+        errors: validation.error.flatten(),
+      });
+    }
+
+    const courier = await User.findOne({
+      _id: validation.data.courierId,
+      role: "courier",
+      isActive: true,
+    }).select("_id name email phone");
+
+    if (!courier) {
+      return res.status(404).json({
+        success: false,
+        message: "Active courier account not found.",
+      });
+    }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    });
+
+    if (!pharmacy) {
+      return res.status(403).json({
+        success: false,
+        message: "Your pharmacy profile must be verified.",
+      });
+    }
+
+    let assignedOrder;
+    let failure = null;
+
+    await session.withTransaction(async () => {
+      const order = await PharmacyOrder.findOne({
+        _id: orderId,
+        pharmacy: pharmacy._id,
+      }).session(session);
+
+      if (!order) {
+        failure = {
+          status: 404,
+          message: "Pharmacy order not found.",
+        };
+        return;
+      }
+
+      if (order.fulfillmentMethod !== "delivery") {
+        failure = {
+          status: 400,
+          message: "Couriers can only be assigned to delivery orders.",
+        };
+        return;
+      }
+
+      if (!["accepted", "processing"].includes(order.status)) {
+        failure = {
+          status: 400,
+          message:
+            "A courier can only be assigned to an accepted or processing order.",
+        };
+        return;
+      }
+
+      if (order.assignedCourier?.toString() === courier._id.toString()) {
+        failure = {
+          status: 409,
+          message: "This courier is already assigned to the order.",
+        };
+        return;
+      }
+
+      const previousCourier = order.assignedCourier || null;
+
+      const updated = await PharmacyOrder.findOneAndUpdate(
+        {
+          _id: order._id,
+          pharmacy: pharmacy._id,
+          status: order.status,
+          assignedCourier: previousCourier,
+        },
+        {
+          $set: {
+            assignedCourier: courier._id,
+            courierAssignedAt: new Date(),
+            courierAssignedBy: req.user._id,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+          session,
+        },
+      );
+
+      if (!updated) {
+        failure = {
+          status: 409,
+          message:
+            "The order was modified by another request. Please try again.",
+        };
+        return;
+      }
+
+      await PharmacyOrderAudit.create(
+        [
+          {
+            order: updated._id,
+            performedBy: req.user._id,
+            action: "courier-assigned",
+            previousStatus: order.status,
+            newStatus: order.status,
+            notes: previousCourier
+              ? `Courier reassigned to ${courier.name}.`
+              : `Courier ${courier.name} assigned to the order.`,
+          },
+        ],
+        { session },
+      );
+
+      assignedOrder = updated;
+    });
+
+    if (failure) {
+      return res.status(failure.status).json({
+        success: false,
+        message: failure.message,
+      });
+    }
+
+    await assignedOrder.populate([
+      {
+        path: "patient",
+        select: "name email phone",
+      },
+      {
+        path: "pharmacy",
+        select: "pharmacyName phone email",
+      },
+      {
+        path: "assignedCourier",
+        select: "name email phone",
+      },
+      {
+        path: "courierAssignedBy",
+        select: "name",
+      },
+    ]);
+
+    void notifyUser({
+      userId: courier._id,
+      event: "delivery-courier-assigned",
+      subject: "New Delivery Assignment - Dopest Doc Healthcare",
+      message: `You have been assigned pharmacy order ${assignedOrder.orderNumber}. Please log in to your Dopest Doc Healthcare courier account to view the delivery details.`,
+      smsMessage: `Dopest Doc: You have been assigned delivery order ${assignedOrder.orderNumber}. Log in to your courier account for details.`,
+    });
+
+    if (assignedOrder.patient?._id) {
+      void notifyUser({
+        userId: assignedOrder.patient._id,
+        event: "delivery-courier-assigned",
+        subject: "Courier Assigned - Dopest Doc Healthcare",
+        message: `A courier has been assigned to your pharmacy order ${assignedOrder.orderNumber}. You will receive an update when your order is dispatched.`,
+        smsMessage: `Dopest Doc: A courier has been assigned to your pharmacy order ${assignedOrder.orderNumber}.`,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Courier assigned successfully.",
+      order: assignedOrder,
+    });
+  } catch (error) {
+    console.error("Assign pharmacy order courier error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to assign courier to pharmacy order.",
     });
   } finally {
     await session.endSession();

@@ -7,32 +7,27 @@ const pharmacyOrderItemSchema = new mongoose.Schema(
       ref: "PharmacyMedicine",
       required: true,
     },
-
     medicineName: {
       type: String,
       required: true,
       trim: true,
       maxlength: 200,
     },
-
     genericName: {
       type: String,
       trim: true,
       default: "",
     },
-
     strength: {
       type: String,
       trim: true,
       default: "",
     },
-
     dosageForm: {
       type: String,
       trim: true,
       default: "",
     },
-
     quantity: {
       type: Number,
       required: true,
@@ -42,24 +37,20 @@ const pharmacyOrderItemSchema = new mongoose.Schema(
         message: "Quantity must be a whole number.",
       },
     },
-
     unitPrice: {
       type: Number,
       required: true,
       min: 0,
     },
-
     subtotal: {
       type: Number,
       required: true,
       min: 0,
     },
-
     requiresPrescription: {
       type: Boolean,
       default: false,
     },
-
     prescription: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Prescription",
@@ -77,41 +68,35 @@ const deliveryAddressSchema = new mongoose.Schema(
       maxlength: 150,
       default: "",
     },
-
     phone: {
       type: String,
       trim: true,
       maxlength: 30,
       default: "",
     },
-
     street: {
       type: String,
       trim: true,
       maxlength: 200,
       default: "",
     },
-
     city: {
       type: String,
       trim: true,
       maxlength: 100,
       default: "",
     },
-
     county: {
       type: String,
       trim: true,
       maxlength: 100,
       default: "",
     },
-
     country: {
       type: String,
       trim: true,
       default: "Kenya",
     },
-
     deliveryInstructions: {
       type: String,
       trim: true,
@@ -272,6 +257,24 @@ const pharmacyOrderSchema = new mongoose.Schema(
       default: null,
     },
 
+    assignedCourier: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
+
+    courierAssignedAt: {
+      type: Date,
+      default: null,
+    },
+
+    courierAssignedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
     trackingNumber: {
       type: String,
       trim: true,
@@ -317,6 +320,13 @@ pharmacyOrderSchema.index({
   status: 1,
   createdAt: -1,
 });
+
+pharmacyOrderSchema.index({
+  assignedCourier: 1,
+  status: 1,
+  createdAt: -1,
+});
+
 pharmacyOrderSchema.index(
   { trackingNumber: 1 },
   {

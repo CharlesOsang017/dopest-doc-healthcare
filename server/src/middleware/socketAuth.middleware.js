@@ -25,8 +25,14 @@ export const socketAuth = async (socket, next) => {
       return next(new Error("Your account has been deactivated."));
     }
 
-    if (!["doctor", "patient"].includes(user.role)) {
-      return next(new Error("Only doctors and patients can access messaging."));
+    const supportedRoles = ["doctor", "patient", "courier"];
+
+    if (!supportedRoles.includes(user.role)) {
+      return next(
+        new Error(
+          "Your account is not authorized to establish this connection.",
+        ),
+      );
     }
 
     socket.user = user;
