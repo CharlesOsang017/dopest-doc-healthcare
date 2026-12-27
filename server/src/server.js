@@ -5,10 +5,13 @@ import { Server } from "socket.io";
 import app from "./app.js";
 import connectToDB from "./config/db.js";
 import { socketAuth } from "./middleware/socketAuth.middleware.js";
+
 import Conversation from "./models/conversation.model.js";
 import Message from "./models/message.model.js";
 import Notification from "./models/notification.model.js";
 import CallSession from "./models/callSession.model.js";
+import PharmacyOrder from "./models/pharmacyOrder.model.js";
+
 import expireInsurancePolicies from "./services/insurancePolicyExpiration.service.js";
 
 const port = process.env.PORT || 8000;
@@ -30,7 +33,12 @@ io.use(socketAuth);
 const isValidCallId = (callId) =>
   typeof callId === "string" && /^[0-9a-fA-F]{24}$/.test(callId);
 
+const isValidOrderId = (orderId) =>
+  typeof orderId === "string" && /^[0-9a-fA-F]{24}$/.test(orderId);
+
 const getCallRoom = (callId) => `call:${callId}`;
+
+const getDeliveryRoom = (orderId) => `delivery:${orderId}`;
 
 const normalizeDescription = (description, expectedType) => {
   if (
@@ -150,8 +158,6 @@ const relayCallSignal = async (
 
     const fromUserId = socket.user._id.toString();
 
-    // Only send to other sockets in this authorized call room.
-    // The sender cannot choose the recipient.
     socket.to(room).emit(eventName, {
       callId,
       fromUserId,
@@ -178,6 +184,111 @@ io.on("connection", (socket) => {
   // Join the authenticated user's private room.
   const userRoom = `user:${socket.user._id.toString()}`;
   socket.join(userRoom);
+
+  // ==========================================
+  // DELIVERY TRACKING SOCKET EVENTS
+  // ==========================================
+
+  // Join an authorized pharmacy delivery tracking room.
+  socket.on("delivery:join", async (data, callback) => {
+    try {
+      const { orderId } = data || {};
+
+      if (!isValidOrderId(orderId)) {
+        return callback?.({
+          success: false,
+          message: "Invalid pharmacy order ID.",
+        });
+      }
+
+      if (!["patient", "courier"].includes(socket.user.role)) {
+        return callback?.({
+          success: false,
+          message: "Only patients and couriers can join delivery tracking.",
+        });
+      }
+
+      const accessFilter = {
+        _id: orderId,
+        fulfillmentMethod: "delivery",
+        ...(socket.user.role === "patient"
+          ? { patient: socket.user._id }
+          : { assignedCourier: socket.user._id }),
+      };
+
+      const order = await PharmacyOrder.findOne(accessFilter)
+        .select("_id orderNumber status patient assignedCourier")
+        .lean();
+
+      if (!order) {
+        return callback?.({
+          success: false,
+          message: "Delivery not found or tracking access denied.",
+        });
+      }
+
+      const room = getDeliveryRoom(order._id.toString());
+
+      socket.join(room);
+
+      return callback?.({
+        success: true,
+        message: "Successfully joined delivery tracking.",
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        room,
+      });
+    } catch (error) {
+      console.error("Delivery tracking room join error:", error);
+
+      return callback?.({
+        success: false,
+        message: "Unable to join delivery tracking.",
+      });
+    }
+  });
+
+  // Leave a delivery tracking room.
+  socket.on("delivery:leave", (data, callback) => {
+    try {
+      const { orderId } = data || {};
+
+      if (!isValidOrderId(orderId)) {
+        return callback?.({
+          success: false,
+          message: "Invalid pharmacy order ID.",
+        });
+      }
+
+      const room = getDeliveryRoom(orderId);
+
+      if (!socket.rooms.has(room)) {
+        return callback?.({
+          success: false,
+          message: "You have not joined this delivery tracking room.",
+        });
+      }
+
+      socket.leave(room);
+
+      return callback?.({
+        success: true,
+        message: "Successfully left delivery tracking.",
+        orderId,
+      });
+    } catch (error) {
+      console.error("Delivery tracking room leave error:", error);
+
+      return callback?.({
+        success: false,
+        message: "Unable to leave delivery tracking.",
+      });
+    }
+  });
+
+  // ==========================================
+  // CONVERSATION AND CHAT EVENTS
+  // ==========================================
 
   // Join an authorized conversation room.
   socket.on("conversation:join", async (conversationId, callback) => {
@@ -387,6 +498,10 @@ io.on("connection", (socket) => {
       });
     }
   });
+
+  // ==========================================
+  // WEBRTC CALL EVENTS
+  // ==========================================
 
   // Join an accepted call room.
   socket.on("call:join", async (data, callback) => {
@@ -612,6 +727,10 @@ const checkMissedCalls = async () => {
     console.error("Automatic missed-call checker error:", error);
   }
 };
+
+// ==========================================
+// SERVER STARTUP
+// ==========================================
 
 const startServer = async () => {
   try {

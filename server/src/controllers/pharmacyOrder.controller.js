@@ -914,6 +914,7 @@ export const updatePharmacyOrderProgress = async (req, res) => {
 
     let updatedOrder;
     let trackingNumber = null;
+    let effectiveCourierName = courierName;
 
     await session.withTransaction(async () => {
       const order = await PharmacyOrder.findOne({
@@ -941,8 +942,7 @@ export const updatePharmacyOrderProgress = async (req, res) => {
         );
       }
 
-      // Payment safeguard:
-      // Prepaid orders must have a successful payment before processing.
+      // Prepaid orders must have successful payment before processing.
       if (status === "processing") {
         const prepaidMethods = ["mpesa", "card", "bank-transfer"];
 
@@ -974,6 +974,37 @@ export const updatePharmacyOrderProgress = async (req, res) => {
         throw createOrderError(400, "Only delivery orders can be dispatched.");
       }
 
+      // Every app-managed delivery must have an assigned,
+      // active courier before it can be dispatched.
+      if (status === "out-for-delivery") {
+        if (!order.assignedCourier) {
+          throw createOrderError(
+            400,
+            "Assign a courier to this delivery before dispatching it.",
+          );
+        }
+
+        const assignedCourier = await User.findOne({
+          _id: order.assignedCourier,
+          role: "courier",
+          isActive: true,
+        })
+          .select("_id name")
+          .session(session)
+          .lean();
+
+        if (!assignedCourier) {
+          throw createOrderError(
+            400,
+            "The assigned courier is unavailable or inactive. Assign an active courier before dispatching.",
+          );
+        }
+
+        // Use the registered courier name rather than an arbitrary
+        // name supplied in the dispatch request.
+        effectiveCourierName = assignedCourier.name;
+      }
+
       if (
         status === "delivered" &&
         order.fulfillmentMethod === "delivery" &&
@@ -997,15 +1028,12 @@ export const updatePharmacyOrderProgress = async (req, res) => {
           `DD-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
         updateFields.trackingNumber = trackingNumber;
-        updateFields.courierName = courierName;
+        updateFields.courierName = effectiveCourierName;
         updateFields.courierTrackingNumber = courierTrackingNumber;
         updateFields.trackingUrl = trackingUrl;
 
         auditNotes += ` Internal tracking number: ${trackingNumber}.`;
-
-        if (courierName) {
-          auditNotes += ` Courier: ${courierName}.`;
-        }
+        auditNotes += ` Assigned courier: ${effectiveCourierName}.`;
       }
 
       if (status === "delivered") {
@@ -1062,12 +1090,16 @@ export const updatePharmacyOrderProgress = async (req, res) => {
         select: "pharmacyName phone email address",
       },
       {
+        path: "assignedCourier",
+        select: "name phone email role",
+      },
+      {
         path: "items.medicine",
         select: "medicineName genericName strength dosageForm image",
       },
     ]);
 
-    // Notify the patient about the order progress.
+    // Notify the patient about order progress.
     const pharmacyName = updatedOrder.pharmacy?.pharmacyName || "the pharmacy";
 
     const orderNumber = updatedOrder.orderNumber;
@@ -1090,8 +1122,8 @@ export const updatePharmacyOrderProgress = async (req, res) => {
       "out-for-delivery": {
         event: "pharmacy-order-dispatched",
         subject: "Pharmacy Order Dispatched - Dopest Doc Healthcare",
-        message: `Your pharmacy order ${orderNumber} has been dispatched by ${pharmacyName}.${courierName ? ` Courier: ${courierName}.` : ""}${trackingNumber ? ` Tracking number: ${trackingNumber}.` : ""}${trackingUrl ? ` Track your delivery: ${trackingUrl}` : ""}`,
-        smsMessage: `Dopest Doc: Your pharmacy order ${orderNumber} is out for delivery.${courierName ? ` Courier: ${courierName}.` : ""}${trackingNumber ? ` Tracking: ${trackingNumber}.` : ""}${trackingUrl ? ` Track: ${trackingUrl}` : ""}`,
+        message: `Your pharmacy order ${orderNumber} has been dispatched by ${pharmacyName}. Courier: ${effectiveCourierName}. Tracking number: ${trackingNumber}.${courierTrackingNumber ? ` External courier tracking: ${courierTrackingNumber}.` : ""}${trackingUrl ? ` Track your delivery: ${trackingUrl}` : ""}`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${orderNumber} is out for delivery. Courier: ${effectiveCourierName}. Tracking: ${trackingNumber}.${trackingUrl ? ` Track: ${trackingUrl}` : ""}`,
       },
 
       delivered: {
