@@ -242,3 +242,94 @@ export const getDeliveryTracking = async (req, res) => {
     });
   }
 };
+
+// Retrieve paginated GPS location history for a patient's own delivery.
+export const getDeliveryLocationHistory = async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can access delivery location history.",
+      });
+    }
+
+    const { orderId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid pharmacy order ID.",
+      });
+    }
+
+    const order = await PharmacyOrder.findOne({
+      _id: orderId,
+      patient: req.user._id,
+      fulfillmentMethod: "delivery",
+    }).select("_id orderNumber status");
+
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: "Delivery order not found.",
+      });
+    }
+
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 20),
+    );
+
+    const filter = {
+      order: order._id,
+    };
+
+    const skip = (page - 1) * limit;
+
+    const [records, total] = await Promise.all([
+      DeliveryLocation.find(filter)
+        .sort({ recordedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .select("location accuracy heading speed recordedAt")
+        .lean(),
+
+      DeliveryLocation.countDocuments(filter),
+    ]);
+
+    const locations = records.map((record) => ({
+      latitude: record.location.coordinates[1],
+      longitude: record.location.coordinates[0],
+      accuracy: record.accuracy,
+      heading: record.heading,
+      speed: record.speed,
+      recordedAt: record.recordedAt,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      order: {
+        id: order._id,
+        orderNumber: order.orderNumber,
+        status: order.status,
+      },
+      pagination: {
+        total,
+        currentPage: page,
+        totalPages: Math.ceil(total / limit),
+        pageSize: limit,
+        hasNextPage: page * limit < total,
+        hasPreviousPage: page > 1,
+      },
+      locations,
+    });
+  } catch (error) {
+    console.error("Get delivery location history error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve delivery location history.",
+    });
+  }
+};
