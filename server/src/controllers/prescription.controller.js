@@ -628,19 +628,18 @@ export const dispensePrescription = async (req, res) => {
       });
     }
 
-    const schema = z.object({
-      verificationCode: z
-        .string()
-        .trim()
-        .min(1, "Verification code is required."),
-    });
+    const schema = z
+      .object({
+        verificationCode: z.string().trim().min(10).max(100),
+      })
+      .strict();
 
     const validation = schema.safeParse(req.body);
 
     if (!validation.success) {
       return res.status(400).json({
         success: false,
-        message: "Invalid verification code.",
+        message: "A valid verification code is required.",
         errors: validation.error.flatten(),
       });
     }
@@ -710,8 +709,10 @@ export const dispensePrescription = async (req, res) => {
       userId: prescription.patient._id,
       event: "prescription-dispensed",
       subject: "Prescription Dispensed - Dopest Doc Healthcare",
-      message: `Hello ${prescription.patient.name}, your prescription issued by Dr. ${prescription.doctor.name} has been successfully dispensed. Thank you for using Dopest Doc Healthcare.`,
-      smsMessage: `Dopest Doc: Your prescription from Dr. ${prescription.doctor.name} has been dispensed successfully. Thank you for choosing Dopest Doc Healthcare.`,
+      message: `Hello ${prescription.patient.name}, your prescription issued by Dr. ${prescription.doctor.name} has been
+successfully dispensed. Thank you for using Dopest Doc Healthcare.`,
+      smsMessage: `Dopest Doc: Your prescription from Dr. ${prescription.doctor.name} has been dispensed successfully. Thank you
+for choosing Dopest Doc Healthcare.`,
     }).catch((error) => {
       console.error(
         "Prescription dispensed notification error:",
