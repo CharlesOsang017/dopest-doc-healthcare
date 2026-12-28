@@ -8,10 +8,47 @@ import {
 import LaboratorySessionBooking from "../models/laboratorySessionBooking.model.js";
 import LaboratoryTest from "../models/laboratoryTest.model.js";
 
+const ACTIVE_BOOKING_STATUSES = ["pending", "confirmed"];
+
 const getVerifiedLaboratory = async (userId) => {
   return LaboratoryProfile.findOne({
     user: userId,
     isVerified: true,
+  });
+};
+
+const getFutureActiveBookings = async (availabilityId) => {
+  return LaboratorySessionBooking.find({
+    availability: availabilityId,
+    status: { $in: ACTIVE_BOOKING_STATUSES },
+    appointmentDate: { $gte: new Date() },
+  })
+    .select("appointmentDate timeSlot startTime endTime status")
+    .lean();
+};
+
+const hasScheduleStructureChanged = (current, updated) => {
+  if (
+    current.dayOfWeek !== updated.dayOfWeek ||
+    current.availabilityType !== updated.availabilityType
+  ) {
+    return true;
+  }
+
+  if (current.timeSlots.length !== updated.timeSlots.length) {
+    return true;
+  }
+
+  return current.timeSlots.some((currentSlot, index) => {
+    const updatedSlot = updated.timeSlots[index];
+
+    return (
+      !updatedSlot ||
+      currentSlot.startTime !== updatedSlot.startTime ||
+      currentSlot.endTime !== updatedSlot.endTime ||
+      currentSlot.capacity !== updatedSlot.capacity ||
+      currentSlot.isAvailable !== updatedSlot.isAvailable
+    );
   });
 };
 
@@ -174,7 +211,14 @@ export const updateLaboratoryAvailability = async (req, res) => {
       availabilityType:
         updates.availabilityType ?? availability.availabilityType,
       sessionName: updates.sessionName ?? availability.sessionName,
-      timeSlots: updates.timeSlots ?? availability.timeSlots,
+      timeSlots:
+        updates.timeSlots ??
+        availability.timeSlots.map((slot) => ({
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          capacity: slot.capacity,
+          isAvailable: slot.isAvailable,
+        })),
     };
 
     const consistencyCheck = createAvailabilitySchema.safeParse(updatedData);
@@ -187,7 +231,31 @@ export const updateLaboratoryAvailability = async (req, res) => {
       });
     }
 
-    Object.assign(availability, consistencyCheck.data);
+    const hasScheduleChanges = hasScheduleStructureChanged(
+      availability,
+      consistencyCheck.data,
+    );
+
+    if (hasScheduleChanges) {
+      const futureBookings = await getFutureActiveBookings(availability._id);
+
+      if (futureBookings.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This schedule cannot be changed because future pending or confirmed bookings depend on it. Complete or cancel those bookings before changing the schedule.",
+          affectedBookings: futureBookings.length,
+        });
+      }
+    }
+
+    if (updates.timeSlots) {
+      availability.timeSlots = consistencyCheck.data.timeSlots;
+    }
+
+    availability.dayOfWeek = consistencyCheck.data.dayOfWeek;
+    availability.availabilityType = consistencyCheck.data.availabilityType;
+    availability.sessionName = consistencyCheck.data.sessionName;
 
     await availability.save();
 
@@ -242,6 +310,17 @@ export const deactivateLaboratoryAvailability = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "Laboratory availability not found.",
+      });
+    }
+
+    const futureBookings = await getFutureActiveBookings(availability._id);
+
+    if (futureBookings.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This availability cannot be deactivated because future pending or confirmed bookings exist. Complete or cancel those bookings first.",
+        affectedBookings: futureBookings.length,
       });
     }
 
@@ -477,7 +556,7 @@ export const getAvailableLaboratorySessions = async (req, res) => {
         const bookedCount = await LaboratorySessionBooking.countDocuments({
           availability: availability._id,
           timeSlot: slot._id,
-          status: { $in: ["pending", "confirmed"] },
+          status: { $in: ACTIVE_BOOKING_STATUSES },
           $expr: {
             $eq: [
               {
