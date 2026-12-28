@@ -752,11 +752,13 @@ export const cancelLaboratoryOrder = async (req, res) => {
       });
     }
 
+    // Load laboratory information for its cancellation notification.
     const laboratory = await LaboratoryProfile.findById(
       order.laboratory,
     ).select("user laboratoryName");
 
-    if (laboratory) {
+    // Notify the laboratory about the patient cancellation.
+    if (laboratory?.user) {
       void notifyUser({
         userId: laboratory.user,
         event: "laboratory-order-cancelled",
@@ -765,7 +767,22 @@ export const cancelLaboratoryOrder = async (req, res) => {
         smsMessage:
           "Dopest Doc: A patient has cancelled a laboratory order. Log in to your laboratory account to review the update.",
       });
+    } else {
+      console.error(
+        "Laboratory cancellation notification skipped: laboratory user reference missing.",
+        { orderId: order._id },
+      );
     }
+
+    // Confirm cancellation to the patient.
+    void notifyUser({
+      userId: order.patient,
+      event: "laboratory-order-cancellation-confirmed",
+      subject:
+        "Laboratory Order Cancellation Confirmed - Dopest Doc Healthcare",
+      message: `Your laboratory order has been successfully cancelled. Reason: ${validation.data.cancellationReason}. Log in to your Dopest Doc Healthcare account to review your order history.`,
+      smsMessage: `Dopest Doc: Your laboratory order has been cancelled successfully. Reason: ${validation.data.cancellationReason}.`,
+    });
 
     return res.status(200).json({
       success: true,
