@@ -114,7 +114,7 @@ export const sendSms = async (to, message) => {
       cost: recipient.cost,
     })),
   });
-
+  console.log("Africa's Talking raw response:", JSON.stringify(data, null, 2));
   if (!response.ok) {
     const error = new Error(
       data?.SMSMessageData?.Message || "Africa's Talking SMS request failed.",

@@ -12,6 +12,7 @@ const whatsappVerificationSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      unique: true,
     },
     otpHash: {
       type: String,

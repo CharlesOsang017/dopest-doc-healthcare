@@ -19,6 +19,11 @@ const createOrderError = (status, message, errors = null) => {
   return error;
 };
 
+const normalizeMedicineName = (value) =>
+  String(value || "")
+    .trim()
+    .toLowerCase();
+
 const pharmacyOrderSchema = z.object({
   items: z
     .array(
@@ -231,17 +236,28 @@ export const createPharmacyOrderForPatient = async ({
             );
           }
 
-          // Match both medicine name and strength against the prescription.
+          // Match either the inventory medicine name or generic name.
+          // Strength must still match exactly.
           const prescribedItem = linkedPrescription.items.find(
-            (prescriptionItem) =>
-              prescriptionItem.medicationName.trim().toLowerCase() ===
-                medicine.medicineName.trim().toLowerCase() &&
-              String(prescriptionItem.strength || "")
-                .trim()
-                .toLowerCase() ===
-                String(medicine.strength || "")
-                  .trim()
-                  .toLowerCase(),
+            (prescriptionItem) => {
+              const prescribedName = normalizeMedicineName(
+                prescriptionItem.medicationName,
+              );
+
+              const medicineName = normalizeMedicineName(medicine.medicineName);
+
+              const genericName = normalizeMedicineName(medicine.genericName);
+
+              const nameMatches =
+                prescribedName === medicineName ||
+                (genericName && prescribedName === genericName);
+
+              const strengthMatches =
+                normalizeMedicineName(prescriptionItem.strength) ===
+                normalizeMedicineName(medicine.strength);
+
+              return nameMatches && strengthMatches;
+            },
           );
 
           if (

@@ -38,6 +38,10 @@ const safeCompare = (first, second) => {
   );
 };
 
+const deleteVerification = async (verificationId) => {
+  await WhatsAppVerification.deleteOne({ _id: verificationId });
+};
+
 export const requestWhatsAppOtp = async (whatsappUserId, phoneInput) => {
   if (!whatsappUserId) {
     throw new Error("WhatsApp user identification is required.");
@@ -63,7 +67,7 @@ export const requestWhatsAppOtp = async (whatsappUserId, phoneInput) => {
   const existingVerification = await WhatsAppVerification.findOne({
     whatsappUserId,
     verified: false,
-  }).select("+otpHash");
+  });
 
   if (
     existingVerification &&
@@ -130,18 +134,30 @@ export const requestWhatsAppOtp = async (whatsappUserId, phoneInput) => {
 
   const otp = crypto.randomInt(100000, 1000000).toString();
 
-  await WhatsAppVerification.deleteMany({
-    whatsappUserId,
-  });
+  await WhatsAppVerification.deleteMany({ whatsappUserId });
 
-  const verification = await WhatsAppVerification.create({
-    user: user._id,
-    whatsappUserId,
-    otpHash: hashOtp(whatsappUserId, otp),
-    expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000),
-    attempts: 0,
-    verified: false,
-  });
+  let verification;
+
+  try {
+    verification = await WhatsAppVerification.create({
+      user: user._id,
+      whatsappUserId,
+      otpHash: hashOtp(whatsappUserId, otp),
+      expiresAt: new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000),
+      attempts: 0,
+      verified: false,
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return {
+        success: false,
+        message:
+          "A verification request is already being processed. Please wait before trying again.",
+      };
+    }
+
+    throw error;
+  }
 
   try {
     await sendSms(
@@ -149,10 +165,7 @@ export const requestWhatsAppOtp = async (whatsappUserId, phoneInput) => {
       `Your Dopest Doc WhatsApp verification code is ${otp}. It expires in 5 minutes. Do not share this code with anyone.`,
     );
   } catch (error) {
-    await WhatsAppVerification.deleteOne({
-      _id: verification._id,
-    });
-
+    await deleteVerification(verification._id);
     throw error;
   }
 
@@ -168,6 +181,10 @@ export const verifyWhatsAppOtp = async (whatsappUserId, otpInput) => {
     throw new Error("WhatsApp user identification is required.");
   }
 
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET is not configured.");
+  }
+
   const otp = String(otpInput || "").trim();
 
   if (!/^\d{6}$/.test(otp)) {
@@ -177,62 +194,116 @@ export const verifyWhatsAppOtp = async (whatsappUserId, otpInput) => {
     };
   }
 
-  const verification = await WhatsAppVerification.findOne({
-    whatsappUserId,
-    verified: false,
-  }).select("+otpHash");
+  const now = new Date();
+
+  const verification = await WhatsAppVerification.findOneAndUpdate(
+    {
+      whatsappUserId,
+      verified: false,
+      expiresAt: { $gt: now },
+      attempts: { $lt: MAX_OTP_ATTEMPTS },
+    },
+    {
+      $inc: { attempts: 1 },
+    },
+    {
+      new: true,
+    },
+  ).select("+otpHash");
 
   if (!verification) {
+    const existingVerification = await WhatsAppVerification.findOne({
+      whatsappUserId,
+      verified: false,
+    });
+
+    if (!existingVerification) {
+      return {
+        success: false,
+        message:
+          "No active verification request was found. Please start again by sending your registered phone number.",
+      };
+    }
+
+    if (existingVerification.expiresAt <= now) {
+      await deleteVerification(existingVerification._id);
+
+      return {
+        success: false,
+        message:
+          "Your verification code has expired. Please request a new one.",
+      };
+    }
+
+    if (existingVerification.attempts >= MAX_OTP_ATTEMPTS) {
+      await deleteVerification(existingVerification._id);
+
+      return {
+        success: false,
+        message:
+          "Too many incorrect attempts. Please request a new verification code.",
+      };
+    }
+
     return {
       success: false,
       message:
-        "No active verification request was found. Please start again by sending your registered phone number.",
+        "Your verification request could not be processed. Please try again.",
     };
   }
-
-  if (verification.expiresAt <= new Date()) {
-    await WhatsAppVerification.deleteOne({
-      _id: verification._id,
-    });
-
-    return {
-      success: false,
-      message: "Your verification code has expired. Please request a new one.",
-    };
-  }
-
-  if (verification.attempts >= MAX_OTP_ATTEMPTS) {
-    await WhatsAppVerification.deleteOne({
-      _id: verification._id,
-    });
-
-    return {
-      success: false,
-      message:
-        "Too many incorrect attempts. Please request a new verification code.",
-    };
-  }
-
-  verification.attempts += 1;
 
   const submittedHash = hashOtp(whatsappUserId, otp);
   const isValid = safeCompare(verification.otpHash, submittedHash);
 
   if (!isValid) {
-    await verification.save();
+    const attemptsRemaining = MAX_OTP_ATTEMPTS - verification.attempts;
+
+    if (attemptsRemaining <= 0) {
+      await deleteVerification(verification._id);
+
+      return {
+        success: false,
+        message:
+          "Too many incorrect attempts. Please request a new verification code.",
+      };
+    }
 
     return {
       success: false,
-      message: `Incorrect verification code. You have ${MAX_OTP_ATTEMPTS - verification.attempts} attempts remaining.`,
+      message: `Incorrect verification code. You have ${attemptsRemaining} attempts remaining.`,
     };
   }
 
-  const user = await User.findById(verification.user);
+  // Atomically claim this verification so another simultaneous
+  // correct OTP submission cannot process the same request.
+  const claimedVerification = await WhatsAppVerification.findOneAndUpdate(
+    {
+      _id: verification._id,
+      whatsappUserId,
+      verified: false,
+      attempts: verification.attempts,
+      expiresAt: { $gt: new Date() },
+    },
+    {
+      $set: { verified: true },
+    },
+    {
+      new: true,
+    },
+  );
+
+  if (!claimedVerification) {
+    return {
+      success: false,
+      message:
+        "This verification request has already been processed or has expired. Please start again if necessary.",
+    };
+  }
+
+  const user = await User.findById(claimedVerification.user);
 
   if (!user || user.role !== "patient" || !user.isActive) {
-    await WhatsAppVerification.deleteOne({
-      _id: verification._id,
-    });
+    await deleteVerification(claimedVerification._id);
 
     return {
       success: false,
@@ -242,9 +313,7 @@ export const verifyWhatsAppOtp = async (whatsappUserId, otpInput) => {
   }
 
   if (user.whatsappAccount?.isVerified) {
-    await WhatsAppVerification.deleteOne({
-      _id: verification._id,
-    });
+    await deleteVerification(claimedVerification._id);
 
     return {
       success: false,
@@ -259,9 +328,7 @@ export const verifyWhatsAppOtp = async (whatsappUserId, otpInput) => {
   });
 
   if (existingLink) {
-    await WhatsAppVerification.deleteOne({
-      _id: verification._id,
-    });
+    await deleteVerification(claimedVerification._id);
 
     return {
       success: false,
@@ -276,11 +343,14 @@ export const verifyWhatsAppOtp = async (whatsappUserId, otpInput) => {
     isVerified: true,
   };
 
-  await user.save();
+  try {
+    await user.save();
+  } catch (error) {
+    await deleteVerification(claimedVerification._id);
+    throw error;
+  }
 
-  await WhatsAppVerification.deleteOne({
-    _id: verification._id,
-  });
+  await deleteVerification(claimedVerification._id);
 
   return {
     success: true,

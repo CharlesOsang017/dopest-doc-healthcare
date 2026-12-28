@@ -395,10 +395,9 @@ export const findAvailablePharmacyMedicines = async (prescribedMedicine) => {
     "i",
   );
 
-  const strengthRegex = new RegExp(
-    `^${escapeRegex(prescribedMedicine.strength || "")}$`,
-    "i",
-  );
+  const strengthRegex = prescribedMedicine.strength
+    ? new RegExp(`^${escapeRegex(prescribedMedicine.strength)}$`, "i")
+    : null;
 
   const pharmacies = await ChemistProfile.find({
     isVerified: true,
@@ -409,14 +408,26 @@ export const findAvailablePharmacyMedicines = async (prescribedMedicine) => {
     return [];
   }
 
-  return PharmacyMedicine.find({
+  const medicineFilter = {
     pharmacy: { $in: pharmacies.map((pharmacy) => pharmacy._id) },
-    medicineName: medicineNameRegex,
-    strength: strengthRegex,
+    $or: [
+      { medicineName: medicineNameRegex },
+      { genericName: medicineNameRegex },
+    ],
     isAvailable: true,
     stockQuantity: { $gt: 0 },
-    $or: [{ expiryDate: null }, { expiryDate: { $gt: new Date() } }],
-  })
+    $and: [
+      {
+        $or: [{ expiryDate: null }, { expiryDate: { $gt: new Date() } }],
+      },
+    ],
+  };
+
+  if (strengthRegex) {
+    medicineFilter.strength = strengthRegex;
+  }
+
+  return PharmacyMedicine.find(medicineFilter)
     .sort({ price: 1 })
     .limit(10)
     .populate("pharmacy", "pharmacyName address isVerified isAcceptingOrders")
