@@ -7,6 +7,18 @@ import User from "../models/user.model.js";
 import { notifyUser } from "../services/notificationDispatcher.service.js";
 import LaboratorySessionCapacity from "../models/laboratorySessionCapacity.model.js";
 
+const sendBookingNotification = async (payload) => {
+  try {
+    await notifyUser(payload);
+  } catch (error) {
+    console.error("Laboratory session booking notification failed:", {
+      event: payload.event,
+      userId: payload.userId,
+      message: error.message,
+    });
+  }
+};
+
 const updateBookingAndReleaseCapacity = async ({ filter, update, session }) => {
   const booking = await LaboratorySessionBooking.findOneAndUpdate(
     filter,
@@ -212,7 +224,6 @@ export const createLaboratorySessionBooking = async (req, res) => {
       appointmentDate: dateStart,
     };
 
-    // Find or initialize the capacity record.
     let capacityRecord =
       await LaboratorySessionCapacity.findOne(capacityFilter);
 
@@ -235,7 +246,6 @@ export const createLaboratorySessionBooking = async (req, res) => {
           bookedCount: existingBookings,
         });
       } catch (error) {
-        // Another request may have initialized this record first.
         if (error.code !== 11000) {
           throw error;
         }
@@ -249,7 +259,6 @@ export const createLaboratorySessionBooking = async (req, res) => {
       throw new Error("Could not initialize laboratory session capacity.");
     }
 
-    // Atomically reserve one place.
     const reservedCapacity = await LaboratorySessionCapacity.findOneAndUpdate(
       {
         _id: capacityRecord._id,
@@ -291,7 +300,6 @@ export const createLaboratorySessionBooking = async (req, res) => {
         patientNotes: patientNotes || "",
       });
     } catch (error) {
-      // Release the reservation if booking creation fails.
       await LaboratorySessionCapacity.updateOne(
         {
           _id: reservedCapacity._id,
@@ -320,14 +328,14 @@ export const createLaboratorySessionBooking = async (req, res) => {
       `from ${slot.startTime} to ${slot.endTime}. Please review the request.`;
 
     await Promise.all([
-      notifyUser({
+      sendBookingNotification({
         userId: req.user._id,
         event: "laboratory-session-booking-created",
         subject: "Laboratory Booking Received",
         message: patientMessage,
         smsMessage: patientMessage,
       }),
-      notifyUser({
+      sendBookingNotification({
         userId: laboratory.user,
         event: "laboratory-session-booking-created",
         subject: "New Laboratory Booking Request",
@@ -525,24 +533,52 @@ export const cancelLaboratorySessionBooking = async (req, res) => {
       { path: "test", select: "testName" },
     ]);
 
+    const appointmentDate = new Date(
+      booking.appointmentDate,
+    ).toLocaleDateString("en-KE");
+
+    const testName = booking.test?.testName || "Laboratory test";
+    const laboratoryName =
+      booking.laboratory?.laboratoryName || "Your laboratory";
+    const reason = booking.cancellationReason || "No reason provided";
+
+    const laboratoryMessage =
+      `A patient has cancelled a laboratory booking at ${laboratoryName}. ` +
+      `Test: ${testName}. Date: ${appointmentDate}. ` +
+      `Time: ${booking.startTime} - ${booking.endTime}. Reason: ${reason}.`;
+
+    const patientMessage =
+      `Your laboratory booking for ${testName} at ${laboratoryName} ` +
+      `on ${appointmentDate} from ${booking.startTime} to ${booking.endTime} ` +
+      `has been successfully cancelled. Reason: ${reason}.`;
+
+    const notifications = [
+      sendBookingNotification({
+        userId: req.user._id,
+        event: "laboratory-session-booking-cancelled-confirmation",
+        subject: "Laboratory Booking Cancellation Confirmed",
+        message: patientMessage,
+        smsMessage:
+          `Dopest Doc: Your ${testName} booking at ${laboratoryName} ` +
+          `on ${appointmentDate} has been cancelled. Reason: ${reason}.`,
+      }),
+    ];
+
     if (booking.laboratory?.user) {
-      const appointmentDate = new Date(
-        booking.appointmentDate,
-      ).toLocaleDateString("en-KE");
-
-      const testName = booking.test?.testName || "Laboratory test";
-      const laboratoryName =
-        booking.laboratory.laboratoryName || "Your laboratory";
-      const reason = booking.cancellationReason || "No reason provided";
-
-      await notifyUser({
-        userId: booking.laboratory.user,
-        event: "laboratory-session-booking-cancelled",
-        subject: "Laboratory Booking Cancelled",
-        message: `A patient has cancelled a laboratory booking at ${laboratoryName}. Test: ${testName}. Date: ${appointmentDate}. Time: ${booking.startTime} - ${booking.endTime}. Reason: ${reason}.`,
-        smsMessage: `Booking cancelled: ${testName} on ${appointmentDate}, ${booking.startTime}-${booking.endTime}. Reason: ${reason}.`,
-      });
+      notifications.push(
+        sendBookingNotification({
+          userId: booking.laboratory.user,
+          event: "laboratory-session-booking-cancelled",
+          subject: "Laboratory Booking Cancelled",
+          message: laboratoryMessage,
+          smsMessage:
+            `Booking cancelled: ${testName} on ${appointmentDate}, ` +
+            `${booking.startTime}-${booking.endTime}. Reason: ${reason}.`,
+        }),
+      );
     }
+
+    await Promise.all(notifications);
 
     return res.status(200).json({
       success: true,
@@ -675,18 +711,35 @@ export const confirmLaboratorySessionBooking = async (req, res) => {
 
     const testName = booking.test?.testName || "your laboratory test";
 
-    const message =
+    const patientMessage =
       `Your laboratory booking for ${testName} at ${laboratory.laboratoryName} ` +
       `on ${formattedDate} from ${booking.startTime} to ${booking.endTime} ` +
       `has been confirmed.`;
 
-    await notifyUser({
-      userId: booking.patient,
-      event: "laboratory-session-booking-confirmed",
-      subject: "Laboratory Booking Confirmed",
-      message,
-      smsMessage: message,
-    });
+    const laboratoryMessage =
+      `The booking for ${testName} on ${formattedDate} ` +
+      `from ${booking.startTime} to ${booking.endTime} ` +
+      `has been successfully confirmed.`;
+
+    await Promise.all([
+      sendBookingNotification({
+        userId: booking.patient,
+        event: "laboratory-session-booking-confirmed",
+        subject: "Laboratory Booking Confirmed",
+        message: patientMessage,
+        smsMessage: patientMessage,
+      }),
+
+      sendBookingNotification({
+        userId: req.user._id,
+        event: "laboratory-session-booking-confirmed",
+        subject: "Laboratory Booking Confirmation Recorded",
+        message: laboratoryMessage,
+        smsMessage:
+          `Dopest Doc: Booking confirmed for ${testName} on ${formattedDate}, ` +
+          `${booking.startTime}-${booking.endTime}.`,
+      }),
+    ]);
 
     return res.status(200).json({
       success: true,
@@ -795,7 +848,7 @@ export const rejectLaboratorySessionBooking = async (req, res) => {
       `Your laboratory booking for ${testName} at ${laboratory.laboratoryName} ` +
       `has been rejected. Reason: ${booking.rejectionReason}`;
 
-    await notifyUser({
+    await sendBookingNotification({
       userId: booking.patient,
       event: "laboratory-session-booking-rejected",
       subject: "Laboratory Booking Rejected",
@@ -930,7 +983,7 @@ export const completeLaboratorySessionBooking = async (req, res) => {
     const testName = booking.test?.testName || "your laboratory test";
     const laboratoryName = laboratory.laboratoryName;
 
-    const message =
+    const patientMessage =
       `Your laboratory booking for ${testName} at ${laboratoryName} ` +
       `scheduled for ${appointmentDate} (${booking.startTime} - ${booking.endTime}) ` +
       `has been completed.` +
@@ -938,13 +991,30 @@ export const completeLaboratorySessionBooking = async (req, res) => {
         ? ` Laboratory notes: ${booking.laboratoryNotes}`
         : "");
 
-    await notifyUser({
-      userId: booking.patient._id,
-      event: "laboratory-session-booking-completed",
-      subject: "Laboratory Booking Completed",
-      message,
-      smsMessage: `Your ${testName} booking at ${laboratoryName} has been completed.`,
-    });
+    const laboratoryMessage =
+      `The laboratory session booking for ${testName} ` +
+      `scheduled for ${appointmentDate} (${booking.startTime} - ${booking.endTime}) ` +
+      `has been marked as completed.`;
+
+    await Promise.all([
+      sendBookingNotification({
+        userId: booking.patient._id,
+        event: "laboratory-session-booking-completed",
+        subject: "Laboratory Booking Completed",
+        message: patientMessage,
+        smsMessage: `Your ${testName} booking at ${laboratoryName} has been completed.`,
+      }),
+
+      sendBookingNotification({
+        userId: req.user._id,
+        event: "laboratory-session-booking-completed",
+        subject: "Laboratory Session Marked Completed",
+        message: laboratoryMessage,
+        smsMessage:
+          `Dopest Doc: The ${testName} session on ${appointmentDate} ` +
+          `has been marked as completed.`,
+      }),
+    ]);
 
     return res.status(200).json({
       success: true,
