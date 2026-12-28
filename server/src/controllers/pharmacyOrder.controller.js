@@ -1237,6 +1237,7 @@ export const cancelPharmacyOrder = async (req, res) => {
         return;
       }
 
+      // Restore medicine stock for every cancelled order item.
       for (const item of order.items) {
         const medicine = await PharmacyMedicine.findOne({
           _id: item.medicine,
@@ -1298,6 +1299,7 @@ export const cancelPharmacyOrder = async (req, res) => {
         );
       }
 
+      // Update the order status.
       const updatedOrder = await PharmacyOrder.findOneAndUpdate(
         {
           _id: order._id,
@@ -1322,6 +1324,7 @@ export const cancelPharmacyOrder = async (req, res) => {
         throw new Error("The pharmacy order status changed. Please try again.");
       }
 
+      // Record the cancellation in the audit log.
       await PharmacyOrderAudit.create(
         [
           {
@@ -1346,6 +1349,7 @@ export const cancelPharmacyOrder = async (req, res) => {
       });
     }
 
+    // Populate patient, pharmacy and medicine information.
     await cancelledOrder.populate([
       {
         path: "patient",
@@ -1377,6 +1381,23 @@ export const cancelPharmacyOrder = async (req, res) => {
     } else {
       console.error(
         "Pharmacy order cancellation notification skipped: pharmacy user reference missing.",
+        { orderId: cancelledOrder._id },
+      );
+    }
+
+    // Confirm the cancellation to the patient.
+    if (cancelledOrder.patient?._id) {
+      void notifyUser({
+        userId: cancelledOrder.patient._id,
+        event: "pharmacy-order-cancellation-confirmed",
+        subject:
+          "Pharmacy Order Cancellation Confirmed - Dopest Doc Healthcare",
+        message: `Your pharmacy order ${cancelledOrder.orderNumber} has been successfully cancelled. Reason: ${cancelledOrder.cancellationReason || cancellationReason}. Any eligible stock has been restored to the pharmacy inventory.`,
+        smsMessage: `Dopest Doc: Your pharmacy order ${cancelledOrder.orderNumber} has been cancelled successfully. Reason: ${cancellationReason}.`,
+      });
+    } else {
+      console.error(
+        "Patient cancellation confirmation skipped: patient reference missing.",
         { orderId: cancelledOrder._id },
       );
     }
