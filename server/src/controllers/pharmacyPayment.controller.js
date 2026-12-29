@@ -272,18 +272,14 @@ export const initiatePharmacyPayment = async (req, res) => {
 };
 
 export const handleMpesaCallback = async (req, res) => {
-  console.log("M-Pesa callback received:", {
-    receivedAt: new Date().toISOString(),
-    checkoutRequestId: req.body?.Body?.stkCallback?.CheckoutRequestID,
-    resultCode: req.body?.Body?.stkCallback?.ResultCode,
-  });
   const session = await mongoose.startSession();
 
   try {
     const callback = req.body?.Body?.stkCallback;
 
     if (
-      !callback?.CheckoutRequestID ||
+      !callback ||
+      !callback.CheckoutRequestID ||
       callback.ResultCode === undefined ||
       callback.ResultCode === null
     ) {
@@ -399,7 +395,16 @@ export const handleMpesaCallback = async (req, res) => {
         typeof mpesaReceiptNumber === "string" &&
         mpesaReceiptNumber.trim().length > 0;
 
-      if (!amountMatches || !phoneMatches || !validReceipt) {
+      const validTransactionDate =
+        transactionDate instanceof Date &&
+        Number.isFinite(transactionDate.getTime());
+
+      if (
+        !amountMatches ||
+        !phoneMatches ||
+        !validReceipt ||
+        !validTransactionDate
+      ) {
         payment.resultDescription =
           "Successful callback received, but payment details could not be verified.";
 
@@ -485,7 +490,7 @@ export const handleMpesaCallback = async (req, res) => {
       result: callbackResult,
     });
   } catch (error) {
-    console.error("M-Pesa callback processing error:", error.message);
+    console.error("M-Pesa callback error:", error);
 
     return res.status(500).json({
       success: false,
@@ -550,7 +555,7 @@ export const reconcilePharmacyPayment = async (req, res) => {
       });
     }
 
-    // Query Safaricom independently using the stored CheckoutRequestID.
+    // Independently query Safaricom using the stored CheckoutRequestID.
     let queryResult;
 
     try {
@@ -573,8 +578,8 @@ export const reconcilePharmacyPayment = async (req, res) => {
     }
 
     if (
-      payment.merchantRequestId &&
-      queryResult.MerchantRequestID &&
+      !payment.merchantRequestId ||
+      !queryResult.MerchantRequestID ||
       payment.merchantRequestId !== queryResult.MerchantRequestID
     ) {
       return res.status(409).json({
@@ -680,28 +685,42 @@ export const reconcilePharmacyPayment = async (req, res) => {
         return;
       }
 
-      // Verify that the stored payment amount still matches the order.
-      if (Number(currentPayment.amount) !== Number(order.totalAmount)) {
+      // Verify the recorded payment amount against the original order.
+      if (
+        !Number.isFinite(Number(currentPayment.amount)) ||
+        Number(currentPayment.amount) <= 0 ||
+        Number(currentPayment.amount) !== Number(order.totalAmount)
+      ) {
         throw new Error("PAYMENT_AMOUNT_MISMATCH");
       }
 
+      // Require a receipt from Safaricom or an earlier verified callback.
+      const receiptNumber = String(
+        queryResult.MpesaReceiptNumber ||
+          currentPayment.mpesaReceiptNumber ||
+          "",
+      ).trim();
+
+      if (!receiptNumber) {
+        throw new Error("MPESA_RECEIPT_MISSING");
+      }
+
+      // Do not overwrite an order paid using another transaction.
+      if (
+        order.paymentStatus === "paid" &&
+        order.paymentReference !== receiptNumber
+      ) {
+        throw new Error("ORDER_ALREADY_PAID");
+      }
+
+      currentPayment.mpesaReceiptNumber = receiptNumber;
       currentPayment.status = "successful";
       currentPayment.completedAt = new Date();
-
-      // STK Query may not return the receipt number.
-      // Preserve an existing receipt and only set a new one if supplied.
-      if (queryResult.MpesaReceiptNumber) {
-        currentPayment.mpesaReceiptNumber = queryResult.MpesaReceiptNumber;
-      }
 
       await currentPayment.save({ session });
 
       order.paymentStatus = "paid";
-
-      if (currentPayment.mpesaReceiptNumber) {
-        order.paymentReference = currentPayment.mpesaReceiptNumber;
-      }
-
+      order.paymentReference = receiptNumber;
       order.paidAt = new Date();
 
       await order.save({ session });
@@ -713,14 +732,6 @@ export const reconcilePharmacyPayment = async (req, res) => {
     });
 
     const updatedPayment = await PharmacyPayment.findById(payment._id);
-
-    if (reconciliationResult.status === "failed") {
-      return res.status(200).json({
-        success: true,
-        message: reconciliationResult.message,
-        payment: updatedPayment,
-      });
-    }
 
     return res.status(200).json({
       success: true,
@@ -746,6 +757,16 @@ export const reconcilePharmacyPayment = async (req, res) => {
       PAYMENT_AMOUNT_MISMATCH: {
         status: 409,
         message: "Payment amount does not match the pharmacy order.",
+      },
+      MPESA_RECEIPT_MISSING: {
+        status: 409,
+        message:
+          "Safaricom confirmed payment, but no receipt number is available yet. The payment has not been marked as successful. Please try reconciliation again.",
+      },
+      ORDER_ALREADY_PAID: {
+        status: 409,
+        message:
+          "This order is already marked as paid using another transaction.",
       },
     };
 

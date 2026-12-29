@@ -533,13 +533,12 @@ export const handlePharmacyMedicineSelection = async (
   }
 
   const medicineId = listingIds[selection - 1];
-
   const medicine = await PharmacyMedicine.findOne({
     _id: medicineId,
     isAvailable: true,
     stockQuantity: { $gt: 0 },
+    $or: [{ expiryDate: null }, { expiryDate: { $gt: new Date() } }],
   }).populate("pharmacy", "pharmacyName address isVerified isAcceptingOrders");
-
   if (
     !medicine ||
     !medicine.pharmacy ||
@@ -709,6 +708,25 @@ County`,
   }
 
   const [recipientName, phone, street, city, county] = details;
+
+  const fieldLimits = [
+    { name: "Recipient name", value: recipientName, max: 150 },
+    { name: "Phone number", value: phone, max: 30 },
+    { name: "Street/building", value: street, max: 200 },
+    { name: "City", value: city, max: 100 },
+    { name: "County", value: county, max: 100 },
+  ];
+
+  const oversizedField = fieldLimits.find(
+    ({ value, max }) => value.length > max,
+  );
+
+  if (oversizedField) {
+    return sendReply(
+      senderId,
+      `${oversizedField.name} is too long. Please keep it within ${oversizedField.max} characters and send all five delivery details again.`,
+    );
+  }
 
   if (!/^(?:\+?254|0)?[17]\d{8}$/.test(phone)) {
     return sendReply(

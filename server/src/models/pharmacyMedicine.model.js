@@ -69,6 +69,10 @@ const pharmacyMedicineSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 0,
+      validate: {
+        validator: Number.isInteger,
+        message: "Medicine price must be a whole number of Kenyan shillings.",
+      },
     },
 
     stockQuantity: {

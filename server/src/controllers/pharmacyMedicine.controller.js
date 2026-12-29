@@ -305,11 +305,20 @@ export const updatePharmacyMedicineAvailability = async (req, res) => {
       });
     }
 
-    if (validation.data.isAvailable && medicine.stockQuantity <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Medicine cannot be available when stock is zero.",
-      });
+    if (validation.data.isAvailable) {
+      if (medicine.stockQuantity <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Medicine cannot be available when stock is zero.",
+        });
+      }
+
+      if (medicine.expiryDate && medicine.expiryDate <= new Date()) {
+        return res.status(400).json({
+          success: false,
+          message: "Expired medicine cannot be marked as available.",
+        });
+      }
     }
 
     medicine.isAvailable = validation.data.isAvailable;

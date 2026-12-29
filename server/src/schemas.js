@@ -438,7 +438,7 @@ export const medicineSchema = z.object({
   strength: z.string().trim().max(100).optional(),
   dosageForm: z.string().trim().max(100).optional(),
   packSize: z.string().trim().max(100).optional(),
-  price: z.number().min(0),
+  price: z.number().int().min(0),
   stockQuantity: z.number().int().min(0),
 
   lowStockThreshold: z.number().int().min(0).max(1000000).optional(),
