@@ -80,11 +80,42 @@ const laboratoryAvailabilitySchema = new mongoose.Schema(
   },
 );
 
-laboratoryAvailabilitySchema.index({
-  laboratory: 1,
-  dayOfWeek: 1,
-  availabilityType: 1,
-});
+// One fixed-slots schedule per laboratory per weekday.
+// Inactive schedules are included in this constraint.
+laboratoryAvailabilitySchema.index(
+  {
+    laboratory: 1,
+    dayOfWeek: 1,
+  },
+  {
+    unique: true,
+    name: "unique_fixed_slots_per_laboratory_day",
+    partialFilterExpression: {
+      availabilityType: "fixed-slots",
+    },
+  },
+);
+
+// Multiple daily sessions are allowed, but their names
+// must be unique per laboratory and weekday, ignoring case.
+laboratoryAvailabilitySchema.index(
+  {
+    laboratory: 1,
+    dayOfWeek: 1,
+    sessionName: 1,
+  },
+  {
+    unique: true,
+    name: "unique_daily_session_name_per_laboratory_day",
+    collation: {
+      locale: "en",
+      strength: 2,
+    },
+    partialFilterExpression: {
+      availabilityType: "daily-sessions",
+    },
+  },
+);
 
 const LaboratoryAvailability = mongoose.model(
   "LaboratoryAvailability",

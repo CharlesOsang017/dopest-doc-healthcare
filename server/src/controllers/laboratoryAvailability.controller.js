@@ -17,11 +17,73 @@ const getVerifiedLaboratory = async (userId) => {
   });
 };
 
+// Find an existing schedule with the same identifying details.
+// Inactive schedules are intentionally included.
+const findDuplicateAvailability = async ({
+  laboratoryId,
+  dayOfWeek,
+  availabilityType,
+  sessionName,
+  excludeAvailabilityId,
+}) => {
+  const query = {
+    laboratory: laboratoryId,
+    dayOfWeek,
+    availabilityType,
+  };
+
+  if (excludeAvailabilityId) {
+    query._id = { $ne: excludeAvailabilityId };
+  }
+
+  if (availabilityType === "daily-sessions") {
+    query.sessionName = sessionName;
+
+    return LaboratoryAvailability.findOne(query).collation({
+      locale: "en",
+      strength: 2,
+    });
+  }
+
+  return LaboratoryAvailability.findOne(query);
+};
+
+const getDuplicateAvailabilityMessage = (availabilityType) => {
+  if (availabilityType === "fixed-slots") {
+    return "A fixed-slots schedule already exists for this weekday. Update the existing schedule instead.";
+  }
+
+  return "A daily session with this name already exists for this weekday. Use a different session name.";
+};
+
+const isDuplicateAvailabilityError = (error) => {
+  return error?.code === 11000;
+};
+
+const getDuplicateErrorMessage = (error, fallbackType = "fixed-slots") => {
+  const availabilityType = error?.keyPattern?.sessionName
+    ? "daily-sessions"
+    : fallbackType;
+
+  return getDuplicateAvailabilityMessage(availabilityType);
+};
+
+// Booking dates are stored at Nairobi midnight.
+// Include today's bookings as well as future bookings.
 const getFutureActiveBookings = async (availabilityId) => {
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  const startOfToday = new Date(`${today}T00:00:00+03:00`);
+
   return LaboratorySessionBooking.find({
     availability: availabilityId,
     status: { $in: ACTIVE_BOOKING_STATUSES },
-    appointmentDate: { $gte: new Date() },
+    appointmentDate: { $gte: startOfToday },
   })
     .select("appointmentDate timeSlot startTime endTime status")
     .lean();
@@ -52,7 +114,30 @@ const hasScheduleStructureChanged = (current, updated) => {
   });
 };
 
+// Preserve slot IDs whenever the same time range remains in the schedule.
+// This protects references from existing and historical bookings.
+const preserveExistingTimeSlotIds = (currentSlots, updatedSlots) => {
+  return updatedSlots.map((updatedSlot) => {
+    const matchingSlot = currentSlots.find(
+      (currentSlot) =>
+        currentSlot.startTime === updatedSlot.startTime &&
+        currentSlot.endTime === updatedSlot.endTime,
+    );
+
+    return {
+      ...(matchingSlot ? { _id: matchingSlot._id } : {}),
+      startTime: updatedSlot.startTime,
+      endTime: updatedSlot.endTime,
+      capacity: updatedSlot.capacity,
+      isAvailable: updatedSlot.isAvailable,
+    };
+  });
+};
+
+// CREATE LABORATORY AVAILABILITY
 export const createLaboratoryAvailability = async (req, res) => {
+  let attemptedAvailabilityType = "fixed-slots";
+
   try {
     if (req.user.role !== "laboratory") {
       return res.status(403).json({
@@ -71,6 +156,8 @@ export const createLaboratoryAvailability = async (req, res) => {
       });
     }
 
+    attemptedAvailabilityType = validation.data.availabilityType;
+
     const laboratory = await getVerifiedLaboratory(req.user._id);
 
     if (!laboratory) {
@@ -87,6 +174,23 @@ export const createLaboratoryAvailability = async (req, res) => {
       });
     }
 
+    const duplicate = await findDuplicateAvailability({
+      laboratoryId: laboratory._id,
+      dayOfWeek: validation.data.dayOfWeek,
+      availabilityType: validation.data.availabilityType,
+      sessionName: validation.data.sessionName,
+    });
+
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: getDuplicateAvailabilityMessage(
+          validation.data.availabilityType,
+        ),
+        existingAvailabilityId: duplicate._id,
+      });
+    }
+
     const availability = await LaboratoryAvailability.create({
       ...validation.data,
       laboratory: laboratory._id,
@@ -98,6 +202,13 @@ export const createLaboratoryAvailability = async (req, res) => {
       availability,
     });
   } catch (error) {
+    if (isDuplicateAvailabilityError(error)) {
+      return res.status(409).json({
+        success: false,
+        message: getDuplicateErrorMessage(error, attemptedAvailabilityType),
+      });
+    }
+
     console.error("Create laboratory availability error:", error);
 
     return res.status(500).json({
@@ -107,6 +218,7 @@ export const createLaboratoryAvailability = async (req, res) => {
   }
 };
 
+// GET MY LABORATORY AVAILABILITY
 export const getMyLaboratoryAvailability = async (req, res) => {
   try {
     if (req.user.role !== "laboratory") {
@@ -148,7 +260,10 @@ export const getMyLaboratoryAvailability = async (req, res) => {
   }
 };
 
+// UPDATE LABORATORY AVAILABILITY
 export const updateLaboratoryAvailability = async (req, res) => {
+  let attemptedAvailabilityType = "fixed-slots";
+
   try {
     if (req.user.role !== "laboratory") {
       return res.status(403).json({
@@ -221,6 +336,8 @@ export const updateLaboratoryAvailability = async (req, res) => {
         })),
     };
 
+    attemptedAvailabilityType = updatedData.availabilityType;
+
     const consistencyCheck = createAvailabilitySchema.safeParse(updatedData);
 
     if (!consistencyCheck.success) {
@@ -228,6 +345,25 @@ export const updateLaboratoryAvailability = async (req, res) => {
         success: false,
         message: "Updated availability information is invalid.",
         errors: consistencyCheck.error.flatten(),
+      });
+    }
+
+    // Prevent changing this record into an existing schedule.
+    const duplicate = await findDuplicateAvailability({
+      laboratoryId: laboratory._id,
+      dayOfWeek: consistencyCheck.data.dayOfWeek,
+      availabilityType: consistencyCheck.data.availabilityType,
+      sessionName: consistencyCheck.data.sessionName,
+      excludeAvailabilityId: availability._id,
+    });
+
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: getDuplicateAvailabilityMessage(
+          consistencyCheck.data.availabilityType,
+        ),
+        existingAvailabilityId: duplicate._id,
       });
     }
 
@@ -250,7 +386,10 @@ export const updateLaboratoryAvailability = async (req, res) => {
     }
 
     if (updates.timeSlots) {
-      availability.timeSlots = consistencyCheck.data.timeSlots;
+      availability.timeSlots = preserveExistingTimeSlotIds(
+        availability.timeSlots,
+        consistencyCheck.data.timeSlots,
+      );
     }
 
     availability.dayOfWeek = consistencyCheck.data.dayOfWeek;
@@ -265,6 +404,13 @@ export const updateLaboratoryAvailability = async (req, res) => {
       availability,
     });
   } catch (error) {
+    if (isDuplicateAvailabilityError(error)) {
+      return res.status(409).json({
+        success: false,
+        message: getDuplicateErrorMessage(error, attemptedAvailabilityType),
+      });
+    }
+
     console.error("Update laboratory availability error:", error);
 
     return res.status(500).json({
@@ -274,6 +420,7 @@ export const updateLaboratoryAvailability = async (req, res) => {
   }
 };
 
+// DEACTIVATE LABORATORY AVAILABILITY
 export const deactivateLaboratoryAvailability = async (req, res) => {
   try {
     const { availabilityId } = req.params;
@@ -342,7 +489,10 @@ export const deactivateLaboratoryAvailability = async (req, res) => {
   }
 };
 
+// REACTIVATE LABORATORY AVAILABILITY
 export const reactivateLaboratoryAvailability = async (req, res) => {
+  let attemptedAvailabilityType = "fixed-slots";
+
   try {
     const { availabilityId } = req.params;
 
@@ -388,6 +538,24 @@ export const reactivateLaboratoryAvailability = async (req, res) => {
       });
     }
 
+    attemptedAvailabilityType = availability.availabilityType;
+
+    const duplicate = await findDuplicateAvailability({
+      laboratoryId: laboratory._id,
+      dayOfWeek: availability.dayOfWeek,
+      availabilityType: availability.availabilityType,
+      sessionName: availability.sessionName,
+      excludeAvailabilityId: availability._id,
+    });
+
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: getDuplicateAvailabilityMessage(availability.availabilityType),
+        existingAvailabilityId: duplicate._id,
+      });
+    }
+
     availability.isActive = true;
     await availability.save();
 
@@ -397,6 +565,13 @@ export const reactivateLaboratoryAvailability = async (req, res) => {
       availability,
     });
   } catch (error) {
+    if (isDuplicateAvailabilityError(error)) {
+      return res.status(409).json({
+        success: false,
+        message: getDuplicateErrorMessage(error, attemptedAvailabilityType),
+      });
+    }
+
     console.error("Reactivate laboratory availability error:", error);
 
     return res.status(500).json({
@@ -406,6 +581,7 @@ export const reactivateLaboratoryAvailability = async (req, res) => {
   }
 };
 
+// DELETE LABORATORY AVAILABILITY
 export const deleteLaboratoryAvailability = async (req, res) => {
   try {
     const { availabilityId } = req.params;
@@ -473,6 +649,7 @@ export const deleteLaboratoryAvailability = async (req, res) => {
   }
 };
 
+// GET AVAILABLE LABORATORY SESSIONS
 export const getAvailableLaboratorySessions = async (req, res) => {
   try {
     if (req.user.role !== "patient") {
