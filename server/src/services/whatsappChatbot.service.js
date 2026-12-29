@@ -10,6 +10,7 @@ import Prescription from "../models/prescription.model.js";
 import PharmacyMedicine from "../models/pharmacyMedicine.model.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
 import { createPharmacyOrderForPatient } from "./pharmacyOrder.service.js";
+import crypto from "crypto";
 
 const welcomeMessage = `Welcome to Dopest Doc Healthcare! 👋
 
@@ -41,7 +42,32 @@ export const processWhatsAppMessage = async (senderId, message) => {
     return null;
   }
 
-  // Handle pending SMS verification first.
+  const session = await getChatSession(senderId);
+
+  const isMenuCommand = [
+    "hi",
+    "hello",
+    "hey",
+    "start",
+    "menu",
+    "help",
+  ].includes(command);
+
+  // Never interrupt an order whose submission outcome is unresolved.
+  if (session.state === "placing_order") {
+    if (command === "cancel" || isMenuCommand) {
+      return sendReply(
+        senderId,
+        "Your order submission is still being processed. It cannot be cancelled while its outcome is unresolved. Please wait or send CONFIRM again to check its status.",
+      );
+    }
+
+    return handleOrderConfirmation(senderId, session, {
+      recover: true,
+    });
+  }
+
+  // Handle pending SMS verification.
   const pendingVerification = await WhatsAppVerification.findOne({
     whatsappUserId: senderId,
     verified: false,
@@ -49,16 +75,16 @@ export const processWhatsAppMessage = async (senderId, message) => {
 
   if (pendingVerification) {
     const result = await verifyWhatsAppOtp(senderId, normalizedMessage);
+
     return sendReply(senderId, result.message);
   }
 
   // Start account linking when a Kenyan phone number is received.
   if (/^(?:\+?254|0)?[17]\d{8}$/.test(normalizedMessage)) {
     const result = await requestWhatsAppOtp(senderId, normalizedMessage);
+
     return sendReply(senderId, result.message);
   }
-
-  const session = await getChatSession(senderId);
 
   // Cancel the current operation.
   if (command === "cancel") {
@@ -74,7 +100,7 @@ export const processWhatsAppMessage = async (senderId, message) => {
   }
 
   // Return to the main menu.
-  if (["hi", "hello", "hey", "start", "menu", "help"].includes(command)) {
+  if (isMenuCommand) {
     session.state = "idle";
     session.data = {};
     session.patient = null;
@@ -87,11 +113,7 @@ export const processWhatsAppMessage = async (senderId, message) => {
   switch (session.state) {
     case "awaiting_prescription":
       return handlePrescriptionSelection(senderId, session, normalizedMessage);
-    case "placing_order":
-      return sendReply(
-        senderId,
-        "Your order is currently being processed. Please wait for the confirmation message.",
-      );
+
     case "awaiting_medicine":
       return handleMedicineSelection(senderId, session, normalizedMessage);
 
@@ -146,24 +168,22 @@ Example: 0712345678`,
   if (command === "2") {
     return sendReply(
       senderId,
-      `👨‍⚕️ Find a Doctor
+      `ðŸ‘¨â€âš•ï¸ Find a Doctor
 
 Doctor discovery is coming soon.
 
-Reply MENU to return to the main menu.`,
+Type MENU to return to the main menu.`,
     );
   }
 
   if (command === "3") {
     return sendReply(
       senderId,
-      `💬 Customer Support
+      `ðŸ’¬ Speak to Support
 
-Thank you for contacting Dopest Doc Healthcare.
+Please contact Dopest Doc support for assistance.
 
-Our support team will assist you.
-
-Reply MENU to return to the main menu.`,
+Type MENU to return to the main menu.`,
     );
   }
 
@@ -173,41 +193,27 @@ Reply MENU to return to the main menu.`,
     if (!patient) {
       return sendReply(
         senderId,
-        `Your WhatsApp account is not linked to a patient account.
-
-Please enter the Kenyan phone number registered on your patient account.
-
-Example: 0712345678`,
+        "Your WhatsApp account is not linked to a patient account. Please enter your registered Kenyan phone number.",
       );
     }
 
     return sendReply(
       senderId,
-      `👤 My Account
+      `ðŸ‘¤ My Account
 
-Your patient account is securely linked to this WhatsApp number.
+Your patient account is linked successfully.
 
-You can access supported patient services by typing MENU.`,
+Type MENU to return to the main menu.`,
     );
   }
 
-  return sendReply(
-    senderId,
-    `Sorry, I didn't understand that command.
-
-Please reply with:
-1 - Order medicine
-2 - Find a doctor
-3 - Speak to support
-4 - My account
-
-Or type HELP to see the main menu.`,
-  );
+  return sendReply(senderId, welcomeMessage);
 };
 
 export const getChatSession = async (whatsappUserId) => {
   const now = new Date();
-  const newExpiry = new Date(now.getTime() + 30 * 60 * 1000);
+  const normalExpiry = new Date(now.getTime() + 30 * 60 * 1000);
+  const orderExpiry = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
   let session = await WhatsAppChatSession.findOne({
     whatsappUserId,
@@ -219,10 +225,9 @@ export const getChatSession = async (whatsappUserId) => {
         whatsappUserId,
         state: "idle",
         data: {},
-        expiresAt: newExpiry,
+        expiresAt: normalExpiry,
       });
     } catch (error) {
-      // Handle simultaneous requests creating the same session.
       if (error.code !== 11000) {
         throw error;
       }
@@ -237,15 +242,24 @@ export const getChatSession = async (whatsappUserId) => {
     throw new Error("Unable to retrieve WhatsApp chat session.");
   }
 
-  // Reset expired conversations before continuing.
+  // Never discard an unresolved order or its idempotency key.
+  if (session.state === "placing_order") {
+    session.expiresAt = orderExpiry;
+
+    await session.save();
+
+    return session;
+  }
+
+  // Reset expired ordinary conversations.
   if (session.expiresAt && session.expiresAt <= now) {
     session.patient = null;
     session.state = "idle";
     session.data = {};
   }
 
-  // Extend the session expiry after activity.
-  session.expiresAt = newExpiry;
+  // Ordinary conversations retain a 30-minute expiry.
+  session.expiresAt = normalExpiry;
 
   await session.save();
 
@@ -395,9 +409,11 @@ export const findAvailablePharmacyMedicines = async (prescribedMedicine) => {
     "i",
   );
 
-  const strengthRegex = prescribedMedicine.strength
-    ? new RegExp(`^${escapeRegex(prescribedMedicine.strength)}$`, "i")
-    : null;
+  const prescribedStrength = String(prescribedMedicine.strength || "").trim();
+
+  const strengthFilter = prescribedStrength
+    ? new RegExp(`^${escapeRegex(prescribedStrength)}$`, "i")
+    : { $in: ["", null] };
 
   const pharmacies = await ChemistProfile.find({
     isVerified: true,
@@ -414,6 +430,7 @@ export const findAvailablePharmacyMedicines = async (prescribedMedicine) => {
       { medicineName: medicineNameRegex },
       { genericName: medicineNameRegex },
     ],
+    strength: strengthFilter,
     isAvailable: true,
     stockQuantity: { $gt: 0 },
     $and: [
@@ -422,10 +439,6 @@ export const findAvailablePharmacyMedicines = async (prescribedMedicine) => {
       },
     ],
   };
-
-  if (strengthRegex) {
-    medicineFilter.strength = strengthRegex;
-  }
 
   return PharmacyMedicine.find(medicineFilter)
     .sort({ price: 1 })
@@ -738,86 +751,167 @@ Reply CONFIRM to review and place your order, or CANCEL to stop.`,
   );
 };
 
-export const handleOrderConfirmation = async (senderId, session) => {
-  // Atomically claim the order confirmation.
-  const claimedSession = await WhatsAppChatSession.findOneAndUpdate(
-    {
-      _id: session._id,
-      state: "awaiting_order_confirmation",
-    },
-    {
-      $set: {
+export const handleOrderConfirmation = async (
+  senderId,
+  session,
+  { recover = false } = {},
+) => {
+  const existingIdempotencyKey = session.data?.idempotencyKey;
+
+  if (recover && !existingIdempotencyKey) {
+    return sendReply(
+      senderId,
+      "We couldn't recover your previous order request because its reference is missing. Please contact support before starting another order.",
+    );
+  }
+
+  const idempotencyKey = existingIdempotencyKey || crypto.randomUUID();
+
+  const lockToken = crypto.randomUUID();
+  const now = new Date();
+  const lockExpiry = new Date(now.getTime() + 5 * 60 * 1000);
+
+  // Keep unresolved order sessions alive for seven days.
+  const orderSessionExpiry = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+  let claimedSession;
+
+  if (recover) {
+    claimedSession = await WhatsAppChatSession.findOneAndUpdate(
+      {
+        _id: session._id,
         state: "placing_order",
+        "data.idempotencyKey": idempotencyKey,
+        $or: [
+          { "data.recoveryLockUntil": { $exists: false } },
+          { "data.recoveryLockUntil": null },
+          { "data.recoveryLockUntil": { $lte: now } },
+        ],
       },
-    },
-    { new: true },
-  );
+      {
+        $set: {
+          "data.recoveryLockToken": lockToken,
+          "data.recoveryLockUntil": lockExpiry,
+          expiresAt: orderSessionExpiry,
+        },
+      },
+      { new: true },
+    );
+  } else {
+    claimedSession = await WhatsAppChatSession.findOneAndUpdate(
+      {
+        _id: session._id,
+        state: "awaiting_order_confirmation",
+      },
+      {
+        $set: {
+          state: "placing_order",
+          "data.idempotencyKey": idempotencyKey,
+          "data.recoveryLockToken": lockToken,
+          "data.recoveryLockUntil": lockExpiry,
+          expiresAt: orderSessionExpiry,
+        },
+      },
+      { new: true },
+    );
+  }
 
   if (!claimedSession) {
     return sendReply(
       senderId,
-      "Your order is already being processed or this confirmation has expired. Please wait or type MENU.",
+      "Your order is already being processed, or this confirmation has expired. Please wait a little and try again.",
     );
   }
 
-  session.state = "placing_order";
-
-  const patient = await getLinkedPatient(senderId);
-
-  if (!patient || patient._id.toString() !== session.patient?.toString()) {
-    session.state = "idle";
-    session.data = {};
-    session.patient = null;
-    await session.save();
-
-    return sendReply(
-      senderId,
-      "Your patient account could not be verified. Please type MENU and link your account again.",
+  const resetSession = async () => {
+    await WhatsAppChatSession.findOneAndUpdate(
+      {
+        _id: claimedSession._id,
+        state: "placing_order",
+        "data.idempotencyKey": idempotencyKey,
+        "data.recoveryLockToken": lockToken,
+      },
+      {
+        $set: {
+          state: "idle",
+          data: {},
+          patient: null,
+          expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+        },
+      },
     );
-  }
+  };
 
-  const {
-    selectedMedicineId,
-    selectedQuantity,
-    prescriptionId,
-    fulfillmentMethod,
-    deliveryAddress,
-    paymentMethod,
-  } = session.data;
-
-  if (
-    !selectedMedicineId ||
-    !selectedQuantity ||
-    !prescriptionId ||
-    !["delivery", "pickup"].includes(fulfillmentMethod) ||
-    !paymentMethod
-  ) {
-    session.state = "idle";
-    session.data = {};
-    session.patient = null;
-    await session.save();
-
-    return sendReply(
-      senderId,
-      "Your order details are incomplete. Please start again by typing 1.",
+  const releaseRecoveryLease = async () => {
+    await WhatsAppChatSession.updateOne(
+      {
+        _id: claimedSession._id,
+        state: "placing_order",
+        "data.idempotencyKey": idempotencyKey,
+        "data.recoveryLockToken": lockToken,
+      },
+      {
+        $set: {
+          "data.recoveryLockUntil": new Date(),
+        },
+        $unset: {
+          "data.recoveryLockToken": 1,
+        },
+      },
     );
-  }
-
-  if (fulfillmentMethod === "delivery" && !deliveryAddress) {
-    session.state = "idle";
-    session.data = {};
-    session.patient = null;
-    await session.save();
-
-    return sendReply(
-      senderId,
-      "Your delivery address is missing. Please restart your order by typing 1.",
-    );
-  }
+  };
 
   try {
+    const patient = await getLinkedPatient(senderId);
+
+    if (
+      !patient ||
+      patient._id.toString() !== claimedSession.patient?.toString()
+    ) {
+      await resetSession();
+
+      return sendReply(
+        senderId,
+        "Your patient account could not be verified. Please type MENU and link your account again.",
+      );
+    }
+
+    const {
+      selectedMedicineId,
+      selectedQuantity,
+      prescriptionId,
+      fulfillmentMethod,
+      deliveryAddress,
+      paymentMethod,
+    } = claimedSession.data;
+
+    if (
+      !selectedMedicineId ||
+      !selectedQuantity ||
+      !prescriptionId ||
+      !["delivery", "pickup"].includes(fulfillmentMethod) ||
+      !paymentMethod
+    ) {
+      await resetSession();
+
+      return sendReply(
+        senderId,
+        "Your order details are incomplete. Please start again by typing 1.",
+      );
+    }
+
+    if (fulfillmentMethod === "delivery" && !deliveryAddress) {
+      await resetSession();
+
+      return sendReply(
+        senderId,
+        "Your delivery address is missing. Please restart your order by typing 1.",
+      );
+    }
+
     const order = await createPharmacyOrderForPatient({
       patientId: patient._id,
+      idempotencyKey,
       orderData: {
         items: [
           {
@@ -832,12 +926,7 @@ export const handleOrderConfirmation = async (senderId, session) => {
       },
     });
 
-    session.state = "idle";
-    session.data = {};
-    session.patient = null;
-    await session.save();
-
-    return sendReply(
+    await sendReply(
       senderId,
       `Your pharmacy order has been placed successfully!
 
@@ -850,18 +939,18 @@ Payment: ${paymentMethod === "cash-on-delivery" ? "Cash on delivery" : "Cash on 
 
 You can type MENU to access other services.`,
     );
+
+    await resetSession();
+
+    return order;
   } catch (error) {
     console.error("WhatsApp pharmacy order error:", {
       message: error.message,
       status: error.status,
     });
 
-    // Allow a fresh attempt after a validation or stock error.
     if (error.status === 400 || error.status === 409) {
-      session.state = "idle";
-      session.data = {};
-      session.patient = null;
-      await session.save();
+      await resetSession();
 
       return sendReply(
         senderId,
@@ -869,13 +958,11 @@ You can type MENU to access other services.`,
       );
     }
 
-    // Restore confirmation for a potentially temporary server failure.
-    session.state = "awaiting_order_confirmation";
-    await session.save();
+    await releaseRecoveryLease();
 
     return sendReply(
       senderId,
-      "We couldn't complete your order right now. Please try CONFIRM again later or contact support.",
+      "We couldn't complete your order right now. Your order request has been preserved. Please try again shortly or contact support.",
     );
   }
 };

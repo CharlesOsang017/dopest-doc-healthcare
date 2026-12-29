@@ -68,12 +68,72 @@ const pharmacyOrderSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
+const populatePharmacyOrder = async (order) => {
+  if (!order) {
+    return order;
+  }
+
+  await order.populate([
+    {
+      path: "pharmacy",
+      select: "pharmacyName phone email address user",
+      populate: {
+        path: "user",
+        select: "_id",
+      },
+    },
+    {
+      path: "items.medicine",
+      select: "medicineName genericName strength dosageForm image",
+    },
+  ]);
+
+  return order;
+};
+
+const findIdempotentOrder = async (idempotencyKey, patientId) => {
+  if (!idempotencyKey) {
+    return null;
+  }
+
+  const existingOrder = await PharmacyOrder.findOne({
+    idempotencyKey,
+  });
+
+  if (!existingOrder) {
+    return null;
+  }
+
+  if (existingOrder.patient.toString() !== patientId.toString()) {
+    throw createOrderError(
+      409,
+      "This order request key is already associated with another patient.",
+    );
+  }
+
+  return existingOrder;
+};
+
 export const createPharmacyOrderForPatient = async ({
   patientId,
   orderData,
+  idempotencyKey = null,
 }) => {
   if (!patientId) {
     throw createOrderError(400, "Patient identification is required.");
+  }
+
+  if (
+    idempotencyKey !== null &&
+    (typeof idempotencyKey !== "string" ||
+      !idempotencyKey.trim() ||
+      idempotencyKey.trim().length > 128)
+  ) {
+    throw createOrderError(400, "Invalid pharmacy order request key.");
+  }
+
+  if (idempotencyKey) {
+    idempotencyKey = idempotencyKey.trim();
   }
 
   const validation = pharmacyOrderSchema.safeParse(orderData);
@@ -88,6 +148,16 @@ export const createPharmacyOrderForPatient = async ({
 
   const { items, fulfillmentMethod, deliveryAddress, paymentMethod, notes } =
     validation.data;
+
+  // Return an existing order before performing any stock operations.
+  const previouslyCreatedOrder = await findIdempotentOrder(
+    idempotencyKey,
+    patientId,
+  );
+
+  if (previouslyCreatedOrder) {
+    return populatePharmacyOrder(previouslyCreatedOrder);
+  }
 
   const medicineIds = items.map((item) => item.medicineId);
 
@@ -134,9 +204,29 @@ export const createPharmacyOrderForPatient = async ({
   const session = await mongoose.startSession();
 
   let createdOrder;
+  let existingOrder;
 
   try {
     await session.withTransaction(async () => {
+      // Check again inside the transaction to handle concurrent retries.
+      if (idempotencyKey) {
+        const matchingOrder = await PharmacyOrder.findOne({
+          idempotencyKey,
+        }).session(session);
+
+        if (matchingOrder) {
+          if (matchingOrder.patient.toString() !== patientId.toString()) {
+            throw createOrderError(
+              409,
+              "This order request key is already associated with another patient.",
+            );
+          }
+
+          existingOrder = matchingOrder;
+          return;
+        }
+      }
+
       const medicines = await PharmacyMedicine.find({
         _id: { $in: medicineIds },
       }).session(session);
@@ -236,8 +326,6 @@ export const createPharmacyOrderForPatient = async ({
             );
           }
 
-          // Match either the inventory medicine name or generic name.
-          // Strength must still match exactly.
           const prescribedItem = linkedPrescription.items.find(
             (prescriptionItem) => {
               const prescribedName = normalizeMedicineName(
@@ -364,6 +452,7 @@ export const createPharmacyOrderForPatient = async ({
             paymentMethod: paymentMethod || null,
             paymentStatus: "pending",
             notes: notes || "",
+            ...(idempotencyKey ? { idempotencyKey } : {}),
           },
         ],
         { session },
@@ -386,23 +475,28 @@ export const createPharmacyOrderForPatient = async ({
       createdOrder = order;
     });
 
-    await createdOrder.populate([
-      {
-        path: "pharmacy",
-        select: "pharmacyName phone email address user",
-        populate: {
-          path: "user",
-          select: "_id",
-        },
-      },
-      {
-        path: "items.medicine",
-        select: "medicineName genericName strength dosageForm image",
-      },
-    ]);
+    const orderToReturn = createdOrder || existingOrder;
 
-    return createdOrder;
+    if (!orderToReturn) {
+      throw createOrderError(500, "The pharmacy order could not be completed.");
+    }
+
+    return await populatePharmacyOrder(orderToReturn);
   } catch (error) {
+    // A concurrent request may have committed the order while this request
+    // was still processing. Recover the committed order instead of creating
+    // another one or reporting a misleading stock/prescription error.
+    if (idempotencyKey) {
+      const recoveredOrder = await findIdempotentOrder(
+        idempotencyKey,
+        patientId,
+      );
+
+      if (recoveredOrder) {
+        return await populatePharmacyOrder(recoveredOrder);
+      }
+    }
+
     if (error.code === 11000) {
       throw createOrderError(409, "A duplicate pharmacy order was detected.");
     }

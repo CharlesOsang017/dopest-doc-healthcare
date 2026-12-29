@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import whatsappConfig from "../config/whatsapp.js";
+import WhatsAppWebhookEvent from "../models/whatsappWebhookEvent.model.js";
 import { sendWhatsAppTextMessage } from "../services/whatsapp.service.js";
 import { processWhatsAppMessage } from "../services/whatsappChatbot.service.js";
 
@@ -22,7 +23,7 @@ export const verifyWhatsAppWebhook = (req, res) => {
 };
 
 // Receive and process incoming WhatsApp events.
-export const receiveWhatsAppWebhook = (req, res) => {
+export const receiveWhatsAppWebhook = async (req, res) => {
   const signature = req.get("x-hub-signature-256");
 
   if (!whatsappConfig.appSecret || !signature || !req.rawBody) {
@@ -46,9 +47,11 @@ export const receiveWhatsAppWebhook = (req, res) => {
 
   const body = req.body;
 
-  if (body.object !== "whatsapp_business_account") {
+  if (body?.object !== "whatsapp_business_account") {
     return res.sendStatus(404);
   }
+
+  let processingFailed = false;
 
   const entries = body.entry || [];
 
@@ -60,7 +63,6 @@ export const receiveWhatsAppWebhook = (req, res) => {
 
       const value = change.value || {};
 
-      // Process incoming messages.
       for (const message of value.messages || []) {
         const contact = (value.contacts || []).find(
           (item) =>
@@ -87,14 +89,74 @@ export const receiveWhatsAppWebhook = (req, res) => {
           timestamp: message.timestamp,
         });
 
-        // Pass incoming text messages to the chatbot.
-        if (message.type === "text" && senderId && messageText) {
-          processWhatsAppMessage(senderId, messageText).catch((error) => {
-            console.error("WhatsApp chatbot processing error:", {
+        if (message.type !== "text" || !senderId || !messageText) {
+          continue;
+        }
+
+        let webhookEvent = null;
+
+        // Claim the message ID before chatbot processing.
+        if (message.id) {
+          try {
+            webhookEvent = await WhatsAppWebhookEvent.create({
+              messageId: message.id,
+              whatsappUserId: senderId,
+              messageType: message.type,
+            });
+          } catch (error) {
+            // A duplicate message ID means this message was
+            // already claimed or successfully processed.
+            if (error.code === 11000) {
+              console.log("Duplicate WhatsApp message skipped:", {
+                messageId: message.id,
+                senderId,
+              });
+
+              continue;
+            }
+
+            console.error("WhatsApp webhook event creation failed:", {
+              messageId: message.id,
               senderId,
               message: error.message,
             });
+
+            processingFailed = true;
+            continue;
+          }
+        }
+
+        try {
+          await processWhatsAppMessage(senderId, messageText);
+
+          if (webhookEvent) {
+            await WhatsAppWebhookEvent.updateOne(
+              { _id: webhookEvent._id },
+              { $set: { processedAt: new Date() } },
+            );
+          }
+        } catch (error) {
+          console.error("WhatsApp chatbot processing error:", {
+            senderId,
+            messageId: message.id,
+            message: error.message,
           });
+
+          // Remove the claim so Meta can retry this message.
+          if (webhookEvent) {
+            try {
+              await WhatsAppWebhookEvent.deleteOne({
+                _id: webhookEvent._id,
+              });
+            } catch (deleteError) {
+              console.error("Failed to release WhatsApp webhook event:", {
+                messageId: message.id,
+                message: deleteError.message,
+              });
+            }
+          }
+
+          processingFailed = true;
         }
       }
 
@@ -107,6 +169,10 @@ export const receiveWhatsAppWebhook = (req, res) => {
         });
       }
     }
+  }
+
+  if (processingFailed) {
+    return res.sendStatus(500);
   }
 
   return res.sendStatus(200);

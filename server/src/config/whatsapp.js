@@ -2,11 +2,13 @@ const requiredEnvVariables = [
   "WHATSAPP_PHONE_NUMBER_ID",
   "WHATSAPP_ACCESS_TOKEN",
   "WHATSAPP_API_VERSION",
+  "WHATSAPP_VERIFY_TOKEN",
+  "WHATSAPP_APP_SECRET",
 ];
 
 export const validateWhatsAppConfig = () => {
   const missingVariables = requiredEnvVariables.filter(
-    (variable) => !process.env[variable],
+    (variable) => !process.env[variable]?.trim(),
   );
 
   if (missingVariables.length > 0) {

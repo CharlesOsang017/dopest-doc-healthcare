@@ -117,6 +117,13 @@ const pharmacyOrderSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Optional key used to prevent duplicate WhatsApp orders.
+    idempotencyKey: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
     patient: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -326,6 +333,17 @@ pharmacyOrderSchema.index({
   status: 1,
   createdAt: -1,
 });
+
+// Only orders with an idempotency key participate in this unique index.
+pharmacyOrderSchema.index(
+  { idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      idempotencyKey: { $type: "string" },
+    },
+  },
+);
 
 pharmacyOrderSchema.index(
   { trackingNumber: 1 },
