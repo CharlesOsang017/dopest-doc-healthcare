@@ -10,10 +10,8 @@ import {
   queryMpesaStkPush,
   initiateMpesaReversal,
 } from "../utils/mpesa.js";
-import {
-  createPharmacyRefundSchema,
-  initiatePaymentSchema,
-} from "../schemas.js";
+import { createPharmacyRefundSchema } from "../schemas.js";
+import { initiatePharmacyPaymentForPatient } from "../services/pharmacyPayment.service.js";
 
 const createOrderError = (status, message) => {
   const error = new Error(message);
@@ -439,11 +437,6 @@ export const recoverPendingPharmacyMpesaCallbacks = async () => {
 };
 
 export const initiatePharmacyPayment = async (req, res) => {
-  let payment;
-  let stkRequestAttempted = false;
-
-  const session = await mongoose.startSession();
-
   try {
     if (req.user.role !== "patient") {
       return res.status(403).json({
@@ -452,183 +445,16 @@ export const initiatePharmacyPayment = async (req, res) => {
       });
     }
 
-    const validation = initiatePaymentSchema.safeParse(req.body);
+    const { orderId, phoneNumber } = req.body;
 
-    if (!validation.success) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid pharmacy payment information.",
-        errors: validation.error.flatten(),
-      });
-    }
-
-    const { orderId, phoneNumber } = validation.data;
-
-    await session.withTransaction(async () => {
-      const order = await PharmacyOrder.findOne({
-        _id: orderId,
-        patient: req.user._id,
-      }).session(session);
-
-      if (!order) {
-        throw createOrderError(404, "Pharmacy order not found.");
-      }
-
-      if (order.status !== "accepted") {
-        throw createOrderError(
-          400,
-          "The pharmacy must accept the order before payment can be initiated.",
-        );
-      }
-
-      if (order.paymentMethod !== "mpesa") {
-        throw createOrderError(
-          400,
-          "This order is not configured for M-Pesa payment.",
-        );
-      }
-
-      if (order.paymentStatus === "paid") {
-        throw createOrderError(409, "This order has already been paid for.");
-      }
-
-      if (order.paymentStatus === "refunded") {
-        throw createOrderError(400, "This order has already been refunded.");
-      }
-
-      const amount = Number(order.totalAmount);
-
-      if (!Number.isSafeInteger(amount) || amount <= 0) {
-        throw createOrderError(
-          400,
-          "The order has an invalid payment amount. Please contact the pharmacy.",
-        );
-      }
-
-      const pharmacy = await ChemistProfile.findOne({
-        _id: order.pharmacy,
-        isVerified: true,
-        isAcceptingOrders: true,
-      }).session(session);
-
-      if (!pharmacy) {
-        throw createOrderError(
-          400,
-          "The pharmacy is not currently available to process payments.",
-        );
-      }
-
-      const existingPayment = await PharmacyPayment.findOne({
-        order: order._id,
-        status: {
-          $in: ["pending", "processing"],
-        },
-      }).session(session);
-
-      if (existingPayment) {
-        throw createOrderError(
-          409,
-          "A payment request is already being processed for this order.",
-        );
-      }
-
-      const createdPayments = await PharmacyPayment.create(
-        [
-          {
-            order: order._id,
-            patient: req.user._id,
-            pharmacy: order.pharmacy,
-            paymentMethod: "mpesa",
-            amount,
-            currency: "KES",
-            status: "processing",
-            phoneNumber,
-            accountReference: order.orderNumber,
-            initiatedAt: new Date(),
-          },
-        ],
-        { session },
-      );
-
-      payment = createdPayments[0];
-
-      order.paymentStatus = "pending";
-      await order.save({ session });
-    });
-
-    // Safaricom may accept the request even if its response is lost.
-    // Never automatically mark the payment failed after this point.
-    stkRequestAttempted = true;
-
-    const stkResponse = await initiateMpesaStkPush({
+    const result = await initiatePharmacyPaymentForPatient({
+      patientId: req.user._id,
+      orderId,
       phoneNumber,
-      amount: payment.amount,
-      orderNumber: payment.accountReference,
+      processCallback: processPharmacyMpesaCallback,
     });
 
-    if (
-      typeof stkResponse.merchantRequestId !== "string" ||
-      !stkResponse.merchantRequestId.trim() ||
-      typeof stkResponse.checkoutRequestId !== "string" ||
-      !stkResponse.checkoutRequestId.trim()
-    ) {
-      throw new Error(
-        "Safaricom may have accepted the request, but returned incomplete transaction references. Payment requires reconciliation.",
-      );
-    }
-
-    // Persist Safaricom references before reporting successful initiation.
-    const updatedPayment = await PharmacyPayment.findOneAndUpdate(
-      {
-        _id: payment._id,
-        status: "processing",
-        checkoutRequestId: null,
-      },
-      {
-        $set: {
-          merchantRequestId: stkResponse.merchantRequestId.trim(),
-          checkoutRequestId: stkResponse.checkoutRequestId.trim(),
-        },
-      },
-      {
-        new: true,
-        runValidators: true,
-      },
-    );
-
-    if (!updatedPayment) {
-      throw new Error(
-        "Safaricom may have accepted the request, but its transaction references could not be saved. Payment requires reconciliation.",
-      );
-    }
-
-    // Recover a callback that arrived before Safaricom references were saved.
-    // Search by CheckoutRequestID alone so the processor can flag
-    // a merchant-reference mismatch for manual review.
-    const pendingCallback = await PharmacyMpesaCallback.findOne({
-      checkoutRequestId: updatedPayment.checkoutRequestId,
-      status: "pending",
-    });
-
-    if (pendingCallback) {
-      try {
-        const callbackProcessingResult = await processPharmacyMpesaCallback(
-          pendingCallback._id,
-        );
-
-        console.log("Early M-Pesa callback recovery:", {
-          paymentId: updatedPayment._id,
-          checkoutRequestId: updatedPayment.checkoutRequestId,
-          result: callbackProcessingResult.result,
-        });
-      } catch (callbackError) {
-        // Payment initiation remains successful. The callback can be retried.
-        console.error("Early M-Pesa callback recovery failed:", callbackError);
-      }
-    }
-
-    // Reload because callback recovery may already have completed the payment.
-    const finalPayment = await PharmacyPayment.findById(updatedPayment._id);
+    const finalPayment = result.payment;
 
     return res.status(200).json({
       success: true,
@@ -643,54 +469,21 @@ export const initiatePharmacyPayment = async (req, res) => {
         merchantRequestId: finalPayment.merchantRequestId,
         checkoutRequestId: finalPayment.checkoutRequestId,
       },
-      customerMessage: stkResponse.customerMessage,
+      customerMessage: result.customerMessage,
     });
   } catch (error) {
     console.error("Initiate pharmacy payment error:", error);
-
-    if (error.code === 11000) {
-      return res.status(409).json({
-        success: false,
-        message: "An active payment already exists for this order.",
-      });
-    }
-
-    // Only mark failed when the STK request was never attempted.
-    if (payment && !stkRequestAttempted && !payment.checkoutRequestId) {
-      await PharmacyPayment.findOneAndUpdate(
-        {
-          _id: payment._id,
-          status: "processing",
-          checkoutRequestId: null,
-        },
-        {
-          $set: {
-            status: "failed",
-            failedAt: new Date(),
-            resultDescription:
-              "Payment initiation failed before the Safaricom request was attempted.",
-          },
-        },
-      ).catch((updateError) => {
-        console.error(
-          "Failed to update pharmacy payment:",
-          updateError.message,
-        );
-      });
-    }
 
     return res.status(error.status || 500).json({
       success: false,
       message: error.status
         ? error.message
-        : stkRequestAttempted
+        : error.requiresReconciliation
           ? "The M-Pesa request may have been accepted. Do not initiate another payment. Check payment status or reconcile this transaction."
           : "Unable to initiate pharmacy payment.",
-      paymentId: payment?._id || null,
-      requiresReconciliation: stkRequestAttempted,
+      paymentId: error.paymentId || null,
+      requiresReconciliation: Boolean(error.requiresReconciliation),
     });
-  } finally {
-    await session.endSession();
   }
 };
 

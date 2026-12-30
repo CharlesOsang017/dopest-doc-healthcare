@@ -133,6 +133,9 @@ export const processWhatsAppMessage = async (senderId, message) => {
     case "awaiting_delivery_address":
       return handleDeliveryAddress(senderId, session, normalizedMessage);
 
+    case "awaiting_payment":
+      return handlePaymentSelection(senderId, session, normalizedMessage);
+
     case "awaiting_order_confirmation":
       if (command === "confirm") {
         return handleOrderConfirmation(senderId, session);
@@ -168,7 +171,7 @@ Example: 0712345678`,
   if (command === "2") {
     return sendReply(
       senderId,
-      `ðŸ‘¨â€âš•ï¸ Find a Doctor
+      `👨‍⚕️ Find a Doctor
 
 Doctor discovery is coming soon.
 
@@ -179,7 +182,7 @@ Type MENU to return to the main menu.`,
   if (command === "3") {
     return sendReply(
       senderId,
-      `ðŸ’¬ Speak to Support
+      `💬 Speak to Support
 
 Please contact Dopest Doc support for assistance.
 
@@ -199,7 +202,7 @@ Type MENU to return to the main menu.`,
 
     return sendReply(
       senderId,
-      `ðŸ‘¤ My Account
+      `👤 My Account
 
 Your patient account is linked successfully.
 
@@ -245,9 +248,7 @@ export const getChatSession = async (whatsappUserId) => {
   // Never discard an unresolved order or its idempotency key.
   if (session.state === "placing_order") {
     session.expiresAt = orderExpiry;
-
     await session.save();
-
     return session;
   }
 
@@ -260,7 +261,6 @@ export const getChatSession = async (whatsappUserId) => {
 
   // Ordinary conversations retain a 30-minute expiry.
   session.expiresAt = normalExpiry;
-
   await session.save();
 
   return session;
@@ -533,12 +533,14 @@ export const handlePharmacyMedicineSelection = async (
   }
 
   const medicineId = listingIds[selection - 1];
+
   const medicine = await PharmacyMedicine.findOne({
     _id: medicineId,
     isAvailable: true,
     stockQuantity: { $gt: 0 },
     $or: [{ expiryDate: null }, { expiryDate: { $gt: new Date() } }],
   }).populate("pharmacy", "pharmacyName address isVerified isAcceptingOrders");
+
   if (
     !medicine ||
     !medicine.pharmacy ||
@@ -612,7 +614,6 @@ export const handleQuantitySelection = async (senderId, session, input) => {
   };
 
   session.state = "awaiting_fulfillment";
-
   await session.save();
 
   return sendReply(
@@ -664,21 +665,21 @@ Please send all five details, each on a separate line.`,
     session.data = {
       ...session.data,
       fulfillmentMethod: "pickup",
-      paymentMethod: "cash-on-pickup",
     };
 
-    session.state = "awaiting_order_confirmation";
+    session.state = "awaiting_payment";
     await session.save();
 
     return sendReply(
       senderId,
-      `You've selected pharmacy pickup and cash on pickup.
+      `You've selected pharmacy pickup.
 
-Selected pharmacy: ${session.data.selectedPharmacyName || "Your selected pharmacy"}
-Quantity: ${session.data.selectedQuantity}
-Estimated subtotal: KES ${session.data.estimatedSubtotal}
+How would you like to pay?
 
-Reply CONFIRM to review and place your order, or CANCEL to stop.`,
+1. M-Pesa
+2. Cash on pickup
+
+Reply with 1 or 2.`,
     );
   }
 
@@ -738,7 +739,6 @@ County`,
   session.data = {
     ...session.data,
     fulfillmentMethod: "delivery",
-    paymentMethod: "cash-on-delivery",
     deliveryAddress: {
       recipientName,
       phone,
@@ -749,8 +749,7 @@ County`,
     },
   };
 
-  session.state = "awaiting_order_confirmation";
-
+  session.state = "awaiting_payment";
   await session.save();
 
   return sendReply(
@@ -761,11 +760,74 @@ Recipient: ${recipientName}
 Phone: ${phone}
 Address: ${street}, ${city}, ${county}, Kenya
 
-Payment method: Cash on delivery
+How would you like to pay?
+
+1. M-Pesa
+2. Cash on delivery
+
+Reply with 1 or 2.`,
+  );
+};
+
+export const handlePaymentSelection = async (senderId, session, input) => {
+  const fulfillmentMethod = session.data?.fulfillmentMethod;
+
+  if (!["delivery", "pickup"].includes(fulfillmentMethod)) {
+    session.state = "idle";
+    session.data = {};
+    session.patient = null;
+    await session.save();
+
+    return sendReply(
+      senderId,
+      "Your fulfillment details are missing. Please start again by typing 1.",
+    );
+  }
+
+  if (input !== "1" && input !== "2") {
+    const cashOption =
+      fulfillmentMethod === "delivery" ? "cash on delivery" : "cash on pickup";
+
+    return sendReply(
+      senderId,
+      `Invalid option. Reply 1 for M-Pesa or 2 for ${cashOption}.`,
+    );
+  }
+
+  const paymentMethod =
+    input === "1"
+      ? "mpesa"
+      : fulfillmentMethod === "delivery"
+        ? "cash-on-delivery"
+        : "cash-on-pickup";
+
+  session.data = {
+    ...session.data,
+    paymentMethod,
+  };
+
+  session.state = "awaiting_order_confirmation";
+  await session.save();
+
+  const paymentLabel =
+    paymentMethod === "mpesa"
+      ? "M-Pesa"
+      : paymentMethod === "cash-on-delivery"
+        ? "Cash on delivery"
+        : "Cash on pickup";
+
+  return sendReply(
+    senderId,
+    `Your order summary:
+
+Selected pharmacy: ${session.data.selectedPharmacyName || "Your selected pharmacy"}
+Medicine: ${session.data.selectedMedicineName || "Selected medicine"}
 Quantity: ${session.data.selectedQuantity}
 Estimated subtotal: KES ${session.data.estimatedSubtotal}
+Fulfillment: ${fulfillmentMethod === "delivery" ? "Delivery" : "Pharmacy pickup"}
+Payment method: ${paymentLabel}
 
-Reply CONFIRM to review and place your order, or CANCEL to stop.`,
+Reply CONFIRM to place your order or CANCEL to stop.`,
   );
 };
 
@@ -908,22 +970,37 @@ export const handleOrderConfirmation = async (
       !selectedQuantity ||
       !prescriptionId ||
       !["delivery", "pickup"].includes(fulfillmentMethod) ||
-      !paymentMethod
+      !["mpesa", "cash-on-delivery", "cash-on-pickup"].includes(paymentMethod)
     ) {
       await resetSession();
 
       return sendReply(
         senderId,
-        "Your order details are incomplete. Please start again by typing 1.",
+        "Your order details are incomplete or invalid. Please start again by typing 1.",
       );
     }
 
-    if (fulfillmentMethod === "delivery" && !deliveryAddress) {
+    if (
+      fulfillmentMethod === "delivery" &&
+      (!deliveryAddress || paymentMethod === "cash-on-pickup")
+    ) {
       await resetSession();
 
       return sendReply(
         senderId,
-        "Your delivery address is missing. Please restart your order by typing 1.",
+        "Your delivery address or payment details are invalid. Please restart your order by typing 1.",
+      );
+    }
+
+    if (
+      fulfillmentMethod === "pickup" &&
+      paymentMethod === "cash-on-delivery"
+    ) {
+      await resetSession();
+
+      return sendReply(
+        senderId,
+        "Your pickup payment details are invalid. Please restart your order by typing 1.",
       );
     }
 
@@ -944,6 +1021,13 @@ export const handleOrderConfirmation = async (
       },
     });
 
+    const paymentLabel =
+      paymentMethod === "mpesa"
+        ? "M-Pesa (payment instructions will follow after pharmacy acceptance)"
+        : paymentMethod === "cash-on-delivery"
+          ? "Cash on delivery"
+          : "Cash on pickup";
+
     await sendReply(
       senderId,
       `Your pharmacy order has been placed successfully!
@@ -953,7 +1037,9 @@ Medicine: ${order.items[0].medicineName}
 Quantity: ${selectedQuantity}
 Total: KES ${order.totalAmount}
 Fulfillment: ${fulfillmentMethod === "delivery" ? "Delivery" : "Pharmacy pickup"}
-Payment: ${paymentMethod === "cash-on-delivery" ? "Cash on delivery" : "Cash on pickup"}
+Payment: ${paymentLabel}
+
+The pharmacy will review your order. You will receive further instructions when it has been accepted.
 
 You can type MENU to access other services.`,
     );
