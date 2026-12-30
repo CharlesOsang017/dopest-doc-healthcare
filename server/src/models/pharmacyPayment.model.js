@@ -38,7 +38,11 @@ const pharmacyPaymentSchema = new mongoose.Schema(
     amount: {
       type: Number,
       required: true,
-      min: 0,
+      min: [1, "Payment amount must be greater than zero."],
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Payment amount must be a whole-number KES value.",
+      },
     },
 
     currency: {
@@ -70,11 +74,13 @@ const pharmacyPaymentSchema = new mongoose.Schema(
 
     merchantRequestId: {
       type: String,
+      trim: true,
       default: null,
     },
 
     checkoutRequestId: {
       type: String,
+      trim: true,
       default: null,
     },
 
@@ -142,7 +148,6 @@ const pharmacyPaymentSchema = new mongoose.Schema(
   },
 );
 
-// One active payment per pharmacy order.
 pharmacyPaymentSchema.index(
   { order: 1 },
   {
@@ -154,7 +159,6 @@ pharmacyPaymentSchema.index(
   },
 );
 
-// Prevent duplicate Safaricom checkout references.
 pharmacyPaymentSchema.index(
   { checkoutRequestId: 1 },
   {
@@ -162,10 +166,10 @@ pharmacyPaymentSchema.index(
     partialFilterExpression: {
       checkoutRequestId: { $type: "string" },
     },
+    name: "unique_checkout_request_id",
   },
 );
 
-// Prevent duplicate Safaricom merchant references.
 pharmacyPaymentSchema.index(
   { merchantRequestId: 1 },
   {
@@ -173,10 +177,10 @@ pharmacyPaymentSchema.index(
     partialFilterExpression: {
       merchantRequestId: { $type: "string" },
     },
+    name: "unique_merchant_request_id",
   },
 );
 
-// Prevent the same M-Pesa receipt from being recorded twice.
 pharmacyPaymentSchema.index(
   { mpesaReceiptNumber: 1 },
   {
@@ -184,6 +188,7 @@ pharmacyPaymentSchema.index(
     partialFilterExpression: {
       mpesaReceiptNumber: { $type: "string" },
     },
+    name: "unique_mpesa_receipt_number",
   },
 );
 

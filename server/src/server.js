@@ -13,6 +13,7 @@ import CallSession from "./models/callSession.model.js";
 import PharmacyOrder from "./models/pharmacyOrder.model.js";
 
 import expireInsurancePolicies from "./services/insurancePolicyExpiration.service.js";
+import { recoverPendingPharmacyMpesaCallbacks } from "./controllers/pharmacyPayment.controller.js";
 
 const port = process.env.PORT || 8000;
 
@@ -736,8 +737,14 @@ const startServer = async () => {
   try {
     await connectToDB();
 
+    // Recover stored M-Pesa callbacks immediately on startup.
+    await recoverPendingPharmacyMpesaCallbacks();
+
     await checkMissedCalls();
     await expireInsurancePolicies(io);
+
+    // Periodic background recovery of pending M-Pesa callbacks.
+    setInterval(recoverPendingPharmacyMpesaCallbacks, 30 * 1000);
 
     setInterval(checkMissedCalls, 5000);
     setInterval(() => expireInsurancePolicies(io), 60 * 60 * 1000);

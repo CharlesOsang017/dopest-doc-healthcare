@@ -33,7 +33,11 @@ const pharmacyRefundSchema = new mongoose.Schema(
     amount: {
       type: Number,
       required: true,
-      min: 0,
+      min: [1, "Refund amount must be greater than zero."],
+      validate: {
+        validator: Number.isSafeInteger,
+        message: "Refund amount must be a whole-number KES value.",
+      },
     },
 
     currency: {
@@ -47,6 +51,7 @@ const pharmacyRefundSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      minlength: [1, "Refund reason is required."],
       maxlength: 1000,
     },
 
@@ -105,7 +110,7 @@ const pharmacyRefundSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
-    // M-Pesa reversal tracking
+
     reversalOriginatorConversationId: {
       type: String,
       trim: true,
@@ -192,6 +197,17 @@ pharmacyRefundSchema.index(
       reversalOriginatorConversationId: { $type: "string" },
     },
     name: "unique_reversal_originator_conversation",
+  },
+);
+
+pharmacyRefundSchema.index(
+  { reversalConversationId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      reversalConversationId: { $type: "string" },
+    },
+    name: "unique_reversal_conversation",
   },
 );
 

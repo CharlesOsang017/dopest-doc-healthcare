@@ -11,7 +11,6 @@ import {
   getPharmacyRefundRequests,
   reviewPharmacyRefundRequest,
   processPharmacyRefund,
-  completePharmacyRefund,
   handleMpesaReversalResult,
   handleMpesaReversalTimeout,
 } from "../controllers/pharmacyPayment.controller.js";

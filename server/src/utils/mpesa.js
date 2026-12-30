@@ -299,14 +299,28 @@ export const initiateMpesaReversal = async ({
     throw new Error("A valid original M-Pesa transaction ID is required.");
   }
 
-  if (!Number.isSafeInteger(Number(amount)) || Number(amount) <= 0) {
+  const reversalAmount = Number(amount);
+
+  if (!Number.isSafeInteger(reversalAmount) || reversalAmount <= 0) {
     throw new Error("Reversal amount must be a positive integer.");
   }
 
   for (const url of [resultUrl, queueTimeOutUrl]) {
-    if (!url.startsWith("https://")) {
+    let parsedUrl;
+
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      throw new Error("Invalid M-Pesa reversal callback URL.");
+    }
+
+    if (parsedUrl.protocol !== "https:") {
       throw new Error("M-Pesa reversal callback URLs must use HTTPS.");
     }
+  }
+
+  if (typeof remarks !== "string" || typeof occasion !== "string") {
+    throw new Error("Reversal remarks and occasion must be strings.");
   }
 
   const accessToken = await getMpesaAccessToken();
@@ -317,13 +331,13 @@ export const initiateMpesaReversal = async ({
     SecurityCredential: securityCredential,
     CommandID: "TransactionReversal",
     TransactionID: transactionId.trim(),
-    Amount: String(amount),
+    Amount: String(reversalAmount),
     ReceiverParty: shortcode,
     RecieverIdentifierType: "4",
     ResultURL: resultUrl,
     QueueTimeOutURL: queueTimeOutUrl,
-    Remarks: remarks.slice(0, 100),
-    Occasion: occasion.slice(0, 100),
+    Remarks: remarks.trim().slice(0, 100),
+    Occasion: occasion.trim().slice(0, 100),
   };
 
   const response = await fetch(`${baseUrl}/mpesa/reversal/v1/request`, {

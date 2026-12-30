@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 // import { initiateMpesaStkPush, queryMpesaStkPush } from "../schemas.js";
 import ChemistProfile from "../models/chemistProfile.model.js";
 import PharmacyPayment from "../models/pharmacyPayment.model.js";
+import PharmacyMpesaCallback from "../models/pharmacyMpesaCallback.model.js";
 import PharmacyOrder from "../models/pharmacyOrder.model.js";
 import PharmacyRefund from "../models/pharmacyRefund.model.js";
 import {
@@ -13,6 +14,7 @@ import {
   createPharmacyRefundSchema,
   initiatePaymentSchema,
 } from "../schemas.js";
+
 const createOrderError = (status, message) => {
   const error = new Error(message);
   error.status = status;
@@ -94,8 +96,351 @@ const allowedPaymentStatuses = [
   "refunded",
 ];
 
+const processPharmacyMpesaCallback = async (inboxId) => {
+  const now = new Date();
+  const staleProcessingTime = new Date(now.getTime() - 5 * 60 * 1000);
+
+  const inbox = await PharmacyMpesaCallback.findOneAndUpdate(
+    {
+      _id: inboxId,
+      $or: [
+        { status: "pending" },
+        {
+          status: "processing",
+          processingAt: { $lte: staleProcessingTime },
+        },
+      ],
+    },
+    {
+      $set: {
+        status: "processing",
+        processingAt: now,
+      },
+    },
+    { new: true },
+  );
+
+  if (!inbox) {
+    const existing = await PharmacyMpesaCallback.findById(inboxId);
+
+    return {
+      result: existing?.status || "not_found",
+    };
+  }
+
+  const callback = inbox.payload;
+
+  const {
+    CheckoutRequestID,
+    MerchantRequestID,
+    ResultCode,
+    ResultDesc,
+    CallbackMetadata,
+  } = callback;
+
+  const metadataItems = CallbackMetadata?.Item || [];
+
+  const getMetadataValue = (name) =>
+    metadataItems.find((item) => item.Name === name)?.Value;
+
+  const amount = getMetadataValue("Amount");
+  const phoneNumber = getMetadataValue("PhoneNumber");
+  const mpesaReceiptNumber = getMetadataValue("MpesaReceiptNumber");
+  const transactionDateValue = getMetadataValue("TransactionDate");
+
+  const transactionDate = transactionDateValue
+    ? parseMpesaTransactionDate(transactionDateValue)
+    : null;
+
+  const isSuccessful = Number(ResultCode) === 0;
+
+  let callbackResult = "processed";
+
+  const session = await mongoose.startSession();
+
+  try {
+    await session.withTransaction(async () => {
+      // Reset this on every transaction attempt.
+      callbackResult = "processed";
+
+      const payment = await PharmacyPayment.findOne({
+        checkoutRequestId: CheckoutRequestID,
+      }).session(session);
+
+      if (!payment) {
+        callbackResult = "awaiting_payment";
+        return;
+      }
+
+      if (
+        ["successful", "failed", "refunded", "cancelled"].includes(
+          payment.status,
+        )
+      ) {
+        callbackResult = "already_processed";
+        return;
+      }
+
+      if (
+        !MerchantRequestID ||
+        !payment.merchantRequestId ||
+        payment.merchantRequestId !== MerchantRequestID
+      ) {
+        callbackResult = "manual_review";
+        return;
+      }
+
+      payment.resultCode = Number(ResultCode);
+      payment.resultDescription = ResultDesc || "";
+
+      payment.callbackPayload = {
+        checkoutRequestId: CheckoutRequestID,
+        merchantRequestId: MerchantRequestID,
+        resultCode: Number(ResultCode),
+        resultDescription: ResultDesc || "",
+        amount: amount ?? null,
+        phoneNumber: phoneNumber ? String(phoneNumber) : "",
+        mpesaReceiptNumber: mpesaReceiptNumber
+          ? String(mpesaReceiptNumber)
+          : "",
+        transactionDate: transactionDateValue || null,
+        receivedAt: new Date(),
+      };
+
+      if (!isSuccessful) {
+        payment.status = "failed";
+        payment.failedAt = new Date();
+
+        await payment.save({ session });
+
+        const order = await PharmacyOrder.findOne({
+          _id: payment.order,
+          paymentStatus: { $ne: "paid" },
+        }).session(session);
+
+        if (order) {
+          order.paymentStatus = "failed";
+          await order.save({ session });
+        }
+
+        return;
+      }
+
+      const callbackAmount = Number(amount);
+      const paymentAmount = Number(payment.amount);
+
+      const amountMatches =
+        amount !== undefined &&
+        Number.isSafeInteger(callbackAmount) &&
+        callbackAmount > 0 &&
+        Number.isSafeInteger(paymentAmount) &&
+        paymentAmount > 0 &&
+        callbackAmount === paymentAmount;
+
+      const phoneMatches =
+        phoneNumber !== undefined &&
+        String(phoneNumber) === String(payment.phoneNumber);
+
+      const validReceipt =
+        typeof mpesaReceiptNumber === "string" &&
+        mpesaReceiptNumber.trim().length > 0;
+
+      const validTransactionDate =
+        transactionDate instanceof Date &&
+        Number.isFinite(transactionDate.getTime());
+
+      if (
+        !amountMatches ||
+        !phoneMatches ||
+        !validReceipt ||
+        !validTransactionDate
+      ) {
+        payment.resultDescription =
+          "Successful callback received, but payment details could not be verified.";
+
+        payment.callbackPayload.verificationStatus = "manual-review";
+
+        await payment.save({ session });
+
+        callbackResult = "manual_review";
+        return;
+      }
+
+      const order = await PharmacyOrder.findById(payment.order).session(
+        session,
+      );
+
+      if (!order) {
+        payment.resultDescription =
+          "Successful callback received, but the associated order was not found.";
+
+        payment.callbackPayload.verificationStatus = "manual-review";
+
+        await payment.save({ session });
+
+        callbackResult = "manual_review";
+        return;
+      }
+
+      const orderAmount = Number(order.totalAmount);
+
+      if (
+        !Number.isSafeInteger(orderAmount) ||
+        orderAmount <= 0 ||
+        orderAmount !== paymentAmount
+      ) {
+        payment.resultDescription =
+          "Payment amount does not match the order amount.";
+
+        payment.callbackPayload.verificationStatus = "manual-review";
+
+        await payment.save({ session });
+
+        callbackResult = "manual_review";
+        return;
+      }
+
+      const receiptNumber = String(mpesaReceiptNumber).trim();
+
+      if (
+        order.paymentStatus === "paid" &&
+        order.paymentReference !== receiptNumber
+      ) {
+        payment.resultDescription =
+          "Order is already marked as paid using another transaction.";
+
+        payment.callbackPayload.verificationStatus = "manual-review";
+
+        await payment.save({ session });
+
+        callbackResult = "manual_review";
+        return;
+      }
+
+      payment.status = "successful";
+      payment.mpesaReceiptNumber = receiptNumber;
+      payment.phoneNumber = String(phoneNumber);
+      payment.transactionDate = transactionDate;
+      payment.completedAt = new Date();
+      payment.callbackPayload.verificationStatus = "verified";
+
+      await payment.save({ session });
+
+      order.paymentStatus = "paid";
+      order.paymentReference = receiptNumber;
+      order.paidAt = new Date();
+
+      await order.save({ session });
+    });
+
+    if (callbackResult === "awaiting_payment") {
+      await PharmacyMpesaCallback.updateOne(
+        { _id: inbox._id, status: "processing" },
+        {
+          $set: {
+            status: "pending",
+            processingAt: null,
+          },
+        },
+      );
+
+      const paymentNowExists = await PharmacyPayment.exists({
+        checkoutRequestId: CheckoutRequestID,
+        merchantRequestId: MerchantRequestID,
+      });
+
+      if (paymentNowExists) {
+        return await processPharmacyMpesaCallback(inbox._id);
+      }
+
+      return { result: "awaiting_payment" };
+    }
+
+    const finalStatus =
+      callbackResult === "manual_review" ? "manual_review" : "processed";
+
+    await PharmacyMpesaCallback.updateOne(
+      { _id: inbox._id, status: "processing" },
+      {
+        $set: {
+          status: finalStatus,
+          processedAt: new Date(),
+          processingAt: null,
+        },
+      },
+    );
+
+    return { result: callbackResult };
+  } catch (error) {
+    await PharmacyMpesaCallback.updateOne(
+      { _id: inbox._id, status: "processing" },
+      {
+        $set: {
+          status: "pending",
+          processingAt: null,
+        },
+      },
+    ).catch((resetError) => {
+      console.error("Failed to release M-Pesa callback:", resetError);
+    });
+
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+};
+
+let pharmacyMpesaCallbackRecoveryRunning = false;
+
+export const recoverPendingPharmacyMpesaCallbacks = async () => {
+  if (pharmacyMpesaCallbackRecoveryRunning) {
+    return;
+  }
+
+  pharmacyMpesaCallbackRecoveryRunning = true;
+
+  try {
+    const staleProcessingTime = new Date(Date.now() - 5 * 60 * 1000);
+
+    const pendingCallbacks = await PharmacyMpesaCallback.find({
+      $or: [
+        { status: "pending" },
+        {
+          status: "processing",
+          processingAt: { $lte: staleProcessingTime },
+        },
+      ],
+    })
+      .sort({ createdAt: 1 })
+      .limit(50)
+      .select("_id")
+      .lean();
+
+    for (const callback of pendingCallbacks) {
+      try {
+        const result = await processPharmacyMpesaCallback(callback._id);
+
+        console.log("M-Pesa callback recovery:", {
+          callbackId: callback._id,
+          result: result.result,
+        });
+      } catch (error) {
+        console.error("M-Pesa callback recovery failed:", {
+          callbackId: callback._id,
+          message: error.message,
+        });
+      }
+    }
+  } catch (error) {
+    console.error("M-Pesa callback recovery service error:", error);
+  } finally {
+    pharmacyMpesaCallbackRecoveryRunning = false;
+  }
+};
+
 export const initiatePharmacyPayment = async (req, res) => {
   let payment;
+  let stkRequestAttempted = false;
 
   const session = await mongoose.startSession();
 
@@ -151,6 +496,15 @@ export const initiatePharmacyPayment = async (req, res) => {
         throw createOrderError(400, "This order has already been refunded.");
       }
 
+      const amount = Number(order.totalAmount);
+
+      if (!Number.isSafeInteger(amount) || amount <= 0) {
+        throw createOrderError(
+          400,
+          "The order has an invalid payment amount. Please contact the pharmacy.",
+        );
+      }
+
       const pharmacy = await ChemistProfile.findOne({
         _id: order.pharmacy,
         isVerified: true,
@@ -185,7 +539,7 @@ export const initiatePharmacyPayment = async (req, res) => {
             patient: req.user._id,
             pharmacy: order.pharmacy,
             paymentMethod: "mpesa",
-            amount: order.totalAmount,
+            amount,
             currency: "KES",
             status: "processing",
             phoneNumber,
@@ -202,29 +556,92 @@ export const initiatePharmacyPayment = async (req, res) => {
       await order.save({ session });
     });
 
+    // Safaricom may accept the request even if its response is lost.
+    // Never automatically mark the payment failed after this point.
+    stkRequestAttempted = true;
+
     const stkResponse = await initiateMpesaStkPush({
       phoneNumber,
-      amount: Math.ceil(payment.amount),
+      amount: payment.amount,
       orderNumber: payment.accountReference,
     });
 
-    payment.merchantRequestId = stkResponse.merchantRequestId;
-    payment.checkoutRequestId = stkResponse.checkoutRequestId;
+    if (
+      typeof stkResponse.merchantRequestId !== "string" ||
+      !stkResponse.merchantRequestId.trim() ||
+      typeof stkResponse.checkoutRequestId !== "string" ||
+      !stkResponse.checkoutRequestId.trim()
+    ) {
+      throw new Error(
+        "Safaricom may have accepted the request, but returned incomplete transaction references. Payment requires reconciliation.",
+      );
+    }
 
-    await payment.save();
+    // Persist Safaricom references before reporting successful initiation.
+    const updatedPayment = await PharmacyPayment.findOneAndUpdate(
+      {
+        _id: payment._id,
+        status: "processing",
+        checkoutRequestId: null,
+      },
+      {
+        $set: {
+          merchantRequestId: stkResponse.merchantRequestId.trim(),
+          checkoutRequestId: stkResponse.checkoutRequestId.trim(),
+        },
+      },
+      {
+        new: true,
+        runValidators: true,
+      },
+    );
+
+    if (!updatedPayment) {
+      throw new Error(
+        "Safaricom may have accepted the request, but its transaction references could not be saved. Payment requires reconciliation.",
+      );
+    }
+
+    // Recover a callback that arrived before Safaricom references were saved.
+    // Search by CheckoutRequestID alone so the processor can flag
+    // a merchant-reference mismatch for manual review.
+    const pendingCallback = await PharmacyMpesaCallback.findOne({
+      checkoutRequestId: updatedPayment.checkoutRequestId,
+      status: "pending",
+    });
+
+    if (pendingCallback) {
+      try {
+        const callbackProcessingResult = await processPharmacyMpesaCallback(
+          pendingCallback._id,
+        );
+
+        console.log("Early M-Pesa callback recovery:", {
+          paymentId: updatedPayment._id,
+          checkoutRequestId: updatedPayment.checkoutRequestId,
+          result: callbackProcessingResult.result,
+        });
+      } catch (callbackError) {
+        // Payment initiation remains successful. The callback can be retried.
+        console.error("Early M-Pesa callback recovery failed:", callbackError);
+      }
+    }
+
+    // Reload because callback recovery may already have completed the payment.
+    const finalPayment = await PharmacyPayment.findById(updatedPayment._id);
 
     return res.status(200).json({
       success: true,
       message: "M-Pesa payment request initiated successfully.",
       payment: {
-        id: payment._id,
-        order: payment.order,
-        amount: payment.amount,
-        currency: payment.currency,
-        phoneNumber: payment.phoneNumber,
-        status: payment.status,
-        merchantRequestId: payment.merchantRequestId,
-        checkoutRequestId: payment.checkoutRequestId,
+        id: finalPayment._id,
+        order: finalPayment.order,
+        amount: finalPayment.amount,
+        currency: finalPayment.currency,
+        phoneNumber: finalPayment.phoneNumber,
+        status: finalPayment.status,
+        merchantRequestId: finalPayment.merchantRequestId,
+        checkoutRequestId: finalPayment.checkoutRequestId,
       },
       customerMessage: stkResponse.customerMessage,
     });
@@ -238,18 +655,20 @@ export const initiatePharmacyPayment = async (req, res) => {
       });
     }
 
-    if (payment && !payment.checkoutRequestId) {
+    // Only mark failed when the STK request was never attempted.
+    if (payment && !stkRequestAttempted && !payment.checkoutRequestId) {
       await PharmacyPayment.findOneAndUpdate(
         {
           _id: payment._id,
-          status: { $in: ["pending", "processing"] },
+          status: "processing",
           checkoutRequestId: null,
         },
         {
           $set: {
             status: "failed",
             failedAt: new Date(),
-            resultDescription: "Unable to initiate the M-Pesa payment request.",
+            resultDescription:
+              "Payment initiation failed before the Safaricom request was attempted.",
           },
         },
       ).catch((updateError) => {
@@ -264,7 +683,11 @@ export const initiatePharmacyPayment = async (req, res) => {
       success: false,
       message: error.status
         ? error.message
-        : "Unable to initiate pharmacy payment.",
+        : stkRequestAttempted
+          ? "The M-Pesa request may have been accepted. Do not initiate another payment. Check payment status or reconcile this transaction."
+          : "Unable to initiate pharmacy payment.",
+      paymentId: payment?._id || null,
+      requiresReconciliation: stkRequestAttempted,
     });
   } finally {
     await session.endSession();
@@ -272,16 +695,19 @@ export const initiatePharmacyPayment = async (req, res) => {
 };
 
 export const handleMpesaCallback = async (req, res) => {
-  const session = await mongoose.startSession();
-
   try {
     const callback = req.body?.Body?.stkCallback;
 
     if (
       !callback ||
-      !callback.CheckoutRequestID ||
+      typeof callback.CheckoutRequestID !== "string" ||
+      !callback.CheckoutRequestID.trim() ||
+      typeof callback.MerchantRequestID !== "string" ||
+      !callback.MerchantRequestID.trim() ||
       callback.ResultCode === undefined ||
-      callback.ResultCode === null
+      callback.ResultCode === null ||
+      !/^-?\d+$/.test(String(callback.ResultCode)) ||
+      !Number.isSafeInteger(Number(callback.ResultCode))
     ) {
       return res.status(400).json({
         success: false,
@@ -289,215 +715,157 @@ export const handleMpesaCallback = async (req, res) => {
       });
     }
 
-    const {
-      CheckoutRequestID,
-      MerchantRequestID,
-      ResultCode,
-      ResultDesc,
-      CallbackMetadata,
-    } = callback;
+    const metadataItems = callback.CallbackMetadata?.Item ?? [];
 
-    const metadataItems = CallbackMetadata?.Item || [];
+    if (
+      !Array.isArray(metadataItems) ||
+      metadataItems.length > 20 ||
+      metadataItems.some(
+        (item) =>
+          !item ||
+          typeof item !== "object" ||
+          Array.isArray(item) ||
+          typeof item.Name !== "string" ||
+          !item.Name.trim(),
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid M-Pesa callback metadata.",
+      });
+    }
 
-    const getMetadataValue = (name) =>
-      metadataItems.find((item) => item.Name === name)?.Value;
+    // Store only metadata fields used by our payment verification.
+    // Unknown but structurally valid Safaricom fields are ignored.
+    const allowedMetadataNames = [
+      "Amount",
+      "MpesaReceiptNumber",
+      "PhoneNumber",
+      "TransactionDate",
+    ];
 
-    const amount = getMetadataValue("Amount");
-    const phoneNumber = getMetadataValue("PhoneNumber");
-    const mpesaReceiptNumber = getMetadataValue("MpesaReceiptNumber");
-    const transactionDateValue = getMetadataValue("TransactionDate");
+    const safeMetadataItems = metadataItems
+      .filter((item) => allowedMetadataNames.includes(item.Name))
+      .map((item) => ({
+        Name: item.Name,
+        Value:
+          typeof item.Value === "string" || typeof item.Value === "number"
+            ? item.Value
+            : null,
+      }));
 
-    const transactionDate = transactionDateValue
-      ? parseMpesaTransactionDate(transactionDateValue)
-      : null;
-
-    const isSuccessful = Number(ResultCode) === 0;
-
-    let callbackResult = "processed";
-
-    await session.withTransaction(async () => {
-      const payment = await PharmacyPayment.findOne({
-        checkoutRequestId: CheckoutRequestID,
-      }).session(session);
-
-      if (!payment) {
-        throw new Error("PAYMENT_NOT_FOUND");
-      }
-
-      // Ignore duplicate callbacks for terminal payments.
-      if (
-        ["successful", "failed", "refunded", "cancelled"].includes(
-          payment.status,
-        )
-      ) {
-        callbackResult = "already_processed";
-        return;
-      }
-
-      // Verify the merchant request ID.
-      if (
-        !MerchantRequestID ||
-        !payment.merchantRequestId ||
-        payment.merchantRequestId !== MerchantRequestID
-      ) {
-        throw new Error("MERCHANT_REQUEST_MISMATCH");
-      }
-
-      // Persist the callback details before processing its outcome.
-      payment.resultCode = Number(ResultCode);
-      payment.resultDescription = ResultDesc || "";
-
-      payment.callbackPayload = {
-        checkoutRequestId: CheckoutRequestID,
-        merchantRequestId: MerchantRequestID,
-        resultCode: Number(ResultCode),
-        resultDescription: ResultDesc || "",
-        amount: amount ?? null,
-        phoneNumber: phoneNumber ? String(phoneNumber) : "",
-        mpesaReceiptNumber: mpesaReceiptNumber
-          ? String(mpesaReceiptNumber)
+    const safeCallback = {
+      CheckoutRequestID: callback.CheckoutRequestID.trim(),
+      MerchantRequestID: callback.MerchantRequestID.trim(),
+      ResultCode: Number(callback.ResultCode),
+      ResultDesc:
+        typeof callback.ResultDesc === "string"
+          ? callback.ResultDesc.slice(0, 500)
           : "",
-        transactionDate: transactionDateValue || null,
-        receivedAt: new Date(),
-      };
+      CallbackMetadata: {
+        Item: safeMetadataItems,
+      },
+    };
 
-      // Safaricom reported an unsuccessful payment.
-      if (!isSuccessful) {
-        payment.status = "failed";
-        payment.failedAt = new Date();
+    let inbox;
 
-        await payment.save({ session });
-
-        const order = await PharmacyOrder.findOne({
-          _id: payment.order,
-          paymentStatus: { $ne: "paid" },
-        }).session(session);
-
-        if (order) {
-          order.paymentStatus = "failed";
-          await order.save({ session });
-        }
-
-        return;
-      }
-
-      // Validate all required successful-payment metadata.
-      const amountMatches =
-        amount !== undefined &&
-        Number.isFinite(Number(amount)) &&
-        Number(amount) === Number(payment.amount);
-
-      const phoneMatches =
-        phoneNumber !== undefined &&
-        String(phoneNumber) === String(payment.phoneNumber);
-
-      const validReceipt =
-        typeof mpesaReceiptNumber === "string" &&
-        mpesaReceiptNumber.trim().length > 0;
-
-      const validTransactionDate =
-        transactionDate instanceof Date &&
-        Number.isFinite(transactionDate.getTime());
-
-      if (
-        !amountMatches ||
-        !phoneMatches ||
-        !validReceipt ||
-        !validTransactionDate
-      ) {
-        payment.resultDescription =
-          "Successful callback received, but payment details could not be verified.";
-
-        payment.callbackPayload.verificationStatus = "manual-review";
-
-        await payment.save({ session });
-
-        callbackResult = "manual_review";
-        return;
-      }
-
-      const order = await PharmacyOrder.findById(payment.order).session(
-        session,
+    try {
+      inbox = await PharmacyMpesaCallback.findOneAndUpdate(
+        {
+          checkoutRequestId: safeCallback.CheckoutRequestID,
+        },
+        {
+          $setOnInsert: {
+            checkoutRequestId: safeCallback.CheckoutRequestID,
+            merchantRequestId: safeCallback.MerchantRequestID,
+            payload: safeCallback,
+            status: "pending",
+            processingAt: null,
+            processedAt: null,
+          },
+        },
+        {
+          new: true,
+          upsert: true,
+          setDefaultsOnInsert: true,
+          runValidators: true,
+        },
       );
-
-      if (!order) {
-        payment.resultDescription =
-          "Successful callback received, but the associated order was not found.";
-
-        payment.callbackPayload.verificationStatus = "manual-review";
-
-        await payment.save({ session });
-
-        callbackResult = "manual_review";
-        return;
+    } catch (error) {
+      if (error.code !== 11000) {
+        throw error;
       }
 
-      // Verify that the payment amount matches the original order.
-      if (Number(order.totalAmount) !== Number(payment.amount)) {
-        payment.resultDescription =
-          "Payment amount does not match the order amount.";
+      inbox = await PharmacyMpesaCallback.findOne({
+        checkoutRequestId: safeCallback.CheckoutRequestID,
+      });
+    }
 
-        payment.callbackPayload.verificationStatus = "manual-review";
+    if (!inbox) {
+      throw new Error("Unable to persist M-Pesa callback.");
+    }
 
-        await payment.save({ session });
+    // Never overwrite the original callback payload on duplicates.
+    if (inbox.merchantRequestId !== safeCallback.MerchantRequestID) {
+      console.error("M-Pesa callback reference mismatch:", {
+        checkoutRequestId: safeCallback.CheckoutRequestID,
+        storedMerchantRequestId: inbox.merchantRequestId,
+        receivedMerchantRequestId: safeCallback.MerchantRequestID,
+      });
 
-        callbackResult = "manual_review";
-        return;
-      }
+      return res.status(200).json({
+        success: true,
+        message:
+          "Callback reference mismatch detected. The original callback was retained for verification.",
+        result: "manual_review",
+      });
+    }
 
-      // Do not overwrite an order already paid by another transaction.
-      if (
-        order.paymentStatus === "paid" &&
-        order.paymentReference !== String(mpesaReceiptNumber).trim()
-      ) {
-        payment.resultDescription =
-          "Order is already marked as paid using another transaction.";
+    const processingResult = await processPharmacyMpesaCallback(inbox._id);
 
-        payment.callbackPayload.verificationStatus = "manual-review";
+    if (processingResult.result === "awaiting_payment") {
+      return res.status(200).json({
+        success: true,
+        message:
+          "Callback securely stored. Payment references are not yet available; processing will be retried.",
+        result: "pending",
+      });
+    }
 
-        await payment.save({ session });
+    if (
+      processingResult.result === "processing" ||
+      processingResult.result === "pending"
+    ) {
+      return res.status(200).json({
+        success: true,
+        message: "Callback is queued for processing.",
+        result: "pending",
+      });
+    }
 
-        callbackResult = "manual_review";
-        return;
-      }
-
-      // All checks passed. Confirm payment and update the order.
-      payment.status = "successful";
-      payment.mpesaReceiptNumber = String(mpesaReceiptNumber).trim();
-      payment.phoneNumber = String(phoneNumber);
-      payment.transactionDate = transactionDate;
-      payment.completedAt = new Date();
-
-      payment.callbackPayload.verificationStatus = "verified";
-
-      await payment.save({ session });
-
-      order.paymentStatus = "paid";
-      order.paymentReference = String(mpesaReceiptNumber).trim();
-      order.paidAt = new Date();
-
-      await order.save({ session });
-    });
+    if (processingResult.result === "manual_review") {
+      return res.status(200).json({
+        success: true,
+        message: "Callback received. The payment requires manual verification.",
+        result: "manual_review",
+      });
+    }
 
     return res.status(200).json({
       success: true,
       message:
-        callbackResult === "already_processed"
+        processingResult.result === "already_processed"
           ? "M-Pesa callback was already processed."
-          : callbackResult === "manual_review"
-            ? "M-Pesa callback received. Payment requires manual verification."
-            : "M-Pesa callback processed successfully.",
-      result: callbackResult,
+          : "M-Pesa callback processed successfully.",
+      result: processingResult.result,
     });
   } catch (error) {
     console.error("M-Pesa callback error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Unable to process M-Pesa callback.",
+      message: "Unable to persist or process M-Pesa callback.",
     });
-  } finally {
-    await session.endSession();
   }
 };
 
@@ -548,14 +916,16 @@ export const reconcilePharmacyPayment = async (req, res) => {
       });
     }
 
-    if (!payment.checkoutRequestId) {
+    if (
+      typeof payment.checkoutRequestId !== "string" ||
+      !payment.checkoutRequestId.trim()
+    ) {
       return res.status(400).json({
         success: false,
-        message: "This payment does not have a CheckoutRequestID.",
+        message: "This payment does not have a valid CheckoutRequestID.",
       });
     }
 
-    // Independently query Safaricom using the stored CheckoutRequestID.
     let queryResult;
 
     try {
@@ -570,7 +940,10 @@ export const reconcilePharmacyPayment = async (req, res) => {
       });
     }
 
-    if (queryResult?.CheckoutRequestID !== payment.checkoutRequestId) {
+    if (
+      !queryResult ||
+      queryResult.CheckoutRequestID !== payment.checkoutRequestId
+    ) {
       return res.status(502).json({
         success: false,
         message: "Safaricom returned a mismatched transaction reference.",
@@ -578,9 +951,10 @@ export const reconcilePharmacyPayment = async (req, res) => {
     }
 
     if (
-      !payment.merchantRequestId ||
-      !queryResult.MerchantRequestID ||
-      payment.merchantRequestId !== queryResult.MerchantRequestID
+      typeof payment.merchantRequestId !== "string" ||
+      !payment.merchantRequestId.trim() ||
+      typeof queryResult.MerchantRequestID !== "string" ||
+      queryResult.MerchantRequestID !== payment.merchantRequestId
     ) {
       return res.status(409).json({
         success: false,
@@ -598,7 +972,6 @@ export const reconcilePharmacyPayment = async (req, res) => {
       });
     }
 
-    // An accepted query is not necessarily a completed payment.
     if (
       queryResult.ResultCode === undefined ||
       queryResult.ResultCode === null ||
@@ -615,9 +988,18 @@ export const reconcilePharmacyPayment = async (req, res) => {
       });
     }
 
-    const resultCode = Number(queryResult.ResultCode);
+    const resultCodeText = String(queryResult.ResultCode);
 
-    if (!Number.isFinite(resultCode)) {
+    if (!/^-?\d+$/.test(resultCodeText)) {
+      return res.status(502).json({
+        success: false,
+        message: "Safaricom returned an invalid transaction result.",
+      });
+    }
+
+    const resultCode = Number(resultCodeText);
+
+    if (!Number.isSafeInteger(resultCode)) {
       return res.status(502).json({
         success: false,
         message: "Safaricom returned an invalid transaction result.",
@@ -629,6 +1011,8 @@ export const reconcilePharmacyPayment = async (req, res) => {
     let reconciliationResult;
 
     await session.withTransaction(async () => {
+      reconciliationResult = null;
+
       const currentPayment = await PharmacyPayment.findOne({
         _id: payment._id,
         patient: req.user._id,
@@ -638,7 +1022,6 @@ export const reconcilePharmacyPayment = async (req, res) => {
         throw new Error("PAYMENT_NOT_FOUND");
       }
 
-      // Protect against duplicate reconciliation or callback processing.
       if (currentPayment.status === "successful") {
         reconciliationResult = {
           status: "successful",
@@ -652,6 +1035,13 @@ export const reconcilePharmacyPayment = async (req, res) => {
         throw new Error("PAYMENT_STATUS_CHANGED");
       }
 
+      if (
+        currentPayment.checkoutRequestId !== payment.checkoutRequestId ||
+        currentPayment.merchantRequestId !== payment.merchantRequestId
+      ) {
+        throw new Error("PAYMENT_REFERENCES_CHANGED");
+      }
+
       const order = await PharmacyOrder.findOne({
         _id: currentPayment.order,
         patient: req.user._id,
@@ -662,7 +1052,10 @@ export const reconcilePharmacyPayment = async (req, res) => {
       }
 
       currentPayment.resultCode = resultCode;
-      currentPayment.resultDescription = queryResult.ResultDesc || "";
+      currentPayment.resultDescription =
+        typeof queryResult.ResultDesc === "string"
+          ? queryResult.ResultDesc.slice(0, 500)
+          : "";
 
       if (resultCode !== 0) {
         currentPayment.status = "failed";
@@ -678,23 +1071,26 @@ export const reconcilePharmacyPayment = async (req, res) => {
         reconciliationResult = {
           status: "failed",
           message:
-            queryResult.ResultDesc ||
+            currentPayment.resultDescription ||
             "Safaricom confirmed that the payment was unsuccessful.",
         };
 
         return;
       }
 
-      // Verify the recorded payment amount against the original order.
+      const paymentAmount = Number(currentPayment.amount);
+      const orderAmount = Number(order.totalAmount);
+
       if (
-        !Number.isFinite(Number(currentPayment.amount)) ||
-        Number(currentPayment.amount) <= 0 ||
-        Number(currentPayment.amount) !== Number(order.totalAmount)
+        !Number.isSafeInteger(paymentAmount) ||
+        paymentAmount <= 0 ||
+        !Number.isSafeInteger(orderAmount) ||
+        orderAmount <= 0 ||
+        paymentAmount !== orderAmount
       ) {
         throw new Error("PAYMENT_AMOUNT_MISMATCH");
       }
 
-      // Require a receipt from Safaricom or an earlier verified callback.
       const receiptNumber = String(
         queryResult.MpesaReceiptNumber ||
           currentPayment.mpesaReceiptNumber ||
@@ -705,7 +1101,6 @@ export const reconcilePharmacyPayment = async (req, res) => {
         throw new Error("MPESA_RECEIPT_MISSING");
       }
 
-      // Do not overwrite an order paid using another transaction.
       if (
         order.paymentStatus === "paid" &&
         order.paymentReference !== receiptNumber
@@ -749,6 +1144,11 @@ export const reconcilePharmacyPayment = async (req, res) => {
       PAYMENT_STATUS_CHANGED: {
         status: 409,
         message: "Payment status changed. Please retrieve the payment again.",
+      },
+      PAYMENT_REFERENCES_CHANGED: {
+        status: 409,
+        message:
+          "Payment transaction references changed. Please retry reconciliation.",
       },
       ORDER_NOT_FOUND: {
         status: 404,
@@ -1110,10 +1510,57 @@ export const createPatientPharmacyRefund = async (req, res) => {
         throw createOrderError(404, "Pharmacy payment not found.");
       }
 
+      if (payment.paymentMethod !== "mpesa") {
+        throw createOrderError(
+          400,
+          "Only M-Pesa payments currently support automated refunds.",
+        );
+      }
+
       if (payment.status !== "successful") {
         throw createOrderError(
           400,
           "Only successful payments can be submitted for a refund.",
+        );
+      }
+
+      const order = await PharmacyOrder.findById(payment.order).session(
+        session,
+      );
+
+      if (!order) {
+        throw createOrderError(404, "Associated pharmacy order not found.");
+      }
+
+      if (
+        String(order.patient) !== String(payment.patient) ||
+        String(order.pharmacy) !== String(payment.pharmacy)
+      ) {
+        throw createOrderError(
+          400,
+          "Payment and order ownership information does not match.",
+        );
+      }
+
+      if (
+        order.paymentMethod !== payment.paymentMethod ||
+        order.paymentStatus !== "paid"
+      ) {
+        throw createOrderError(
+          400,
+          "The order payment details are inconsistent or the order is not paid.",
+        );
+      }
+
+      if (
+        !Number.isSafeInteger(Number(payment.amount)) ||
+        Number(payment.amount) <= 0 ||
+        Number(payment.amount) !== Number(order.totalAmount) ||
+        payment.currency !== order.currency
+      ) {
+        throw createOrderError(
+          400,
+          "Payment amount or currency does not match the original order.",
         );
       }
 
@@ -1135,7 +1582,7 @@ export const createPatientPharmacyRefund = async (req, res) => {
         [
           {
             payment: payment._id,
-            order: payment.order,
+            order: order._id,
             patient: payment.patient,
             pharmacy: payment.pharmacy,
             amount: payment.amount,
@@ -1262,46 +1709,50 @@ export const getPharmacyRefundRequests = async (req, res) => {
 };
 
 export const reviewPharmacyRefundRequest = async (req, res) => {
-  const session = await mongoose.startSession();
+  let session;
 
   try {
     if (req.user.role !== "chemist") {
-      return res.status(403).json({
-        success: false,
-        message: "Only pharmacies can review refund requests.",
-      });
+      throw createOrderError(
+        403,
+        "Only pharmacies can review refund requests.",
+      );
     }
 
-    const pharmacy = await ChemistProfile.findOne({
-      user: req.user._id,
-      isVerified: true,
-    });
+    if (!mongoose.Types.ObjectId.isValid(req.params.refundId)) {
+      throw createOrderError(400, "Invalid refund ID.");
+    }
 
-    if (!pharmacy) {
-      return res.status(403).json({
-        success: false,
-        message: "A verified pharmacy profile is required.",
-      });
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      throw createOrderError(400, "Invalid review request.");
     }
 
     const { action, reviewNote } = req.body;
 
     if (!["approve", "reject"].includes(action)) {
-      return res.status(400).json({
-        success: false,
-        message: "Action must be approve or reject.",
-      });
+      throw createOrderError(400, "Action must be approve or reject.");
     }
 
     if (
       reviewNote !== undefined &&
       (typeof reviewNote !== "string" || reviewNote.trim().length > 1000)
     ) {
-      return res.status(400).json({
-        success: false,
-        message: "Review note cannot exceed 1000 characters.",
-      });
+      throw createOrderError(
+        400,
+        "Review note must be a string not exceeding 1000 characters.",
+      );
     }
+
+    const pharmacy = await ChemistProfile.findOne({
+      user: req.user._id,
+      isVerified: true,
+    }).lean();
+
+    if (!pharmacy) {
+      throw createOrderError(403, "A verified pharmacy profile is required.");
+    }
+
+    session = await mongoose.startSession();
 
     let updatedRefund;
 
@@ -1317,7 +1768,7 @@ export const reviewPharmacyRefundRequest = async (req, res) => {
 
       if (refund.status !== "pending") {
         throw createOrderError(
-          400,
+          409,
           "Only pending refund requests can be reviewed.",
         );
       }
@@ -1345,7 +1796,9 @@ export const reviewPharmacyRefundRequest = async (req, res) => {
       message: error.message || "Unable to review refund request.",
     });
   } finally {
-    await session.endSession();
+    if (session) {
+      await session.endSession();
+    }
   }
 };
 
@@ -1369,9 +1822,10 @@ export const processPharmacyRefund = async (req, res) => {
     await session.withTransaction(async () => {
       const pharmacyProfile = await ChemistProfile.findOne({
         user: req.user._id,
+        isVerified: true,
       }).session(session);
 
-      if (!pharmacyProfile || !pharmacyProfile.isVerified) {
+      if (!pharmacyProfile) {
         throw createOrderError(403, "A verified pharmacy profile is required.");
       }
 
@@ -1386,7 +1840,7 @@ export const processPharmacyRefund = async (req, res) => {
 
       if (refund.status !== "approved") {
         throw createOrderError(
-          400,
+          409,
           "Only approved refund requests can be processed.",
         );
       }
@@ -1395,11 +1849,15 @@ export const processPharmacyRefund = async (req, res) => {
         session,
       );
 
+      if (!payment) {
+        throw createOrderError(400, "Original payment was not found.");
+      }
+
       if (
-        !payment ||
         payment.paymentMethod !== "mpesa" ||
         payment.status !== "successful" ||
-        !payment.mpesaReceiptNumber
+        typeof payment.mpesaReceiptNumber !== "string" ||
+        !payment.mpesaReceiptNumber.trim()
       ) {
         throw createOrderError(
           400,
@@ -1407,23 +1865,64 @@ export const processPharmacyRefund = async (req, res) => {
         );
       }
 
-      if (Number(refund.amount) !== Number(payment.amount)) {
+      const refundAmount = Number(refund.amount);
+      const paymentAmount = Number(payment.amount);
+
+      if (
+        !Number.isSafeInteger(refundAmount) ||
+        refundAmount <= 0 ||
+        !Number.isSafeInteger(paymentAmount) ||
+        paymentAmount <= 0 ||
+        refundAmount !== paymentAmount
+      ) {
         throw createOrderError(
           400,
-          "Only full refunds matching the original payment amount are supported.",
+          "Only full refunds matching the original whole-number payment amount are supported.",
+        );
+      }
+
+      if (
+        refund.currency !== "KES" ||
+        payment.currency !== "KES" ||
+        refund.currency !== payment.currency
+      ) {
+        throw createOrderError(
+          400,
+          "Refund and payment currencies must both be KES.",
         );
       }
 
       const order = await PharmacyOrder.findById(refund.order).session(session);
 
-      if (!order || order.paymentStatus !== "paid") {
+      if (!order) {
+        throw createOrderError(400, "Original pharmacy order was not found.");
+      }
+
+      if (
+        String(refund.patient) !== String(payment.patient) ||
+        String(refund.pharmacy) !== String(payment.pharmacy) ||
+        String(refund.order) !== String(payment.order) ||
+        String(order.patient) !== String(payment.patient) ||
+        String(order.pharmacy) !== String(payment.pharmacy)
+      ) {
         throw createOrderError(
           400,
-          "The original order must have a paid status.",
+          "Refund, payment and order ownership details do not match.",
         );
       }
 
-      // Reserve this refund for processing before contacting Daraja.
+      if (
+        order.paymentMethod !== "mpesa" ||
+        order.paymentStatus !== "paid" ||
+        order.currency !== "KES" ||
+        Number(order.totalAmount) !== paymentAmount
+      ) {
+        throw createOrderError(
+          400,
+          "The original order payment details do not match the successful M-Pesa payment.",
+        );
+      }
+
       refund.status = "processing";
       refund.reversalRequestedAt = new Date();
       refund.reversalCallbackPayload = null;
@@ -1435,8 +1934,8 @@ export const processPharmacyRefund = async (req, res) => {
 
       reversalRequest = {
         refundId: refund._id,
-        transactionId: payment.mpesaReceiptNumber,
-        amount: refund.amount,
+        transactionId: payment.mpesaReceiptNumber.trim(),
+        amount: refundAmount,
       };
     });
 
@@ -1456,8 +1955,6 @@ export const processPharmacyRefund = async (req, res) => {
     } catch (error) {
       console.error("Daraja reversal initiation error:", error);
 
-      // Do not automatically reset the refund to approved.
-      // A network failure may occur after Daraja accepts the request.
       return res.status(202).json({
         success: false,
         uncertain: true,
@@ -1467,9 +1964,12 @@ export const processPharmacyRefund = async (req, res) => {
     }
 
     if (
+      !darajaResponse ||
       String(darajaResponse.ResponseCode) !== "0" ||
-      !darajaResponse.OriginatorConversationID ||
-      !darajaResponse.ConversationID
+      typeof darajaResponse.OriginatorConversationID !== "string" ||
+      !darajaResponse.OriginatorConversationID.trim() ||
+      typeof darajaResponse.ConversationID !== "string" ||
+      !darajaResponse.ConversationID.trim()
     ) {
       console.error("Daraja reversal response:", darajaResponse);
 
@@ -1491,12 +1991,15 @@ export const processPharmacyRefund = async (req, res) => {
       {
         $set: {
           reversalOriginatorConversationId:
-            darajaResponse.OriginatorConversationID,
-          reversalConversationId: darajaResponse.ConversationID,
-          reversalResultDescription: darajaResponse.ResponseDescription || "",
+            darajaResponse.OriginatorConversationID.trim(),
+          reversalConversationId: darajaResponse.ConversationID.trim(),
+          reversalResultDescription:
+            typeof darajaResponse.ResponseDescription === "string"
+              ? darajaResponse.ResponseDescription
+              : "",
         },
       },
-      { new: true },
+      { new: true, runValidators: true },
     );
 
     if (!updatedRefund) {
@@ -1537,143 +2040,14 @@ export const processPharmacyRefund = async (req, res) => {
   }
 };
 
-export const completePharmacyRefund = async (req, res) => {
-  const session = await mongoose.startSession();
-
-  try {
-    if (req.user.role !== "chemist") {
-      return res.status(403).json({
-        success: false,
-        message: "Only pharmacies can complete refunds.",
-      });
-    }
-
-    const pharmacy = await ChemistProfile.findOne({
-      user: req.user._id,
-      isVerified: true,
-    });
-
-    if (!pharmacy) {
-      return res.status(403).json({
-        success: false,
-        message: "A verified pharmacy profile is required.",
-      });
-    }
-
-    const refundReference = req.body?.refundReference;
-
-    if (
-      typeof refundReference !== "string" ||
-      !refundReference.trim() ||
-      refundReference.trim().length > 150
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "A valid refund transaction reference is required.",
-      });
-    }
-
-    let updatedRefund;
-
-    await session.withTransaction(async () => {
-      const refund = await PharmacyRefund.findOne({
-        _id: req.params.refundId,
-        pharmacy: pharmacy._id,
-      }).session(session);
-
-      if (!refund) {
-        throw createOrderError(404, "Refund request not found.");
-      }
-
-      if (refund.status !== "processing") {
-        throw createOrderError(
-          400,
-          "Only processing refunds can be completed.",
-        );
-      }
-
-      const payment = await PharmacyPayment.findById(refund.payment).session(
-        session,
-      );
-
-      if (!payment) {
-        throw createOrderError(404, "Associated payment not found.");
-      }
-
-      if (payment.status !== "successful") {
-        throw createOrderError(
-          400,
-          "Only successful payments can be refunded.",
-        );
-      }
-
-      if (Number(refund.amount) !== Number(payment.amount)) {
-        throw createOrderError(
-          400,
-          "Refund amount must match the original payment amount.",
-        );
-      }
-
-      const order = await PharmacyOrder.findById(refund.order).session(session);
-
-      if (!order) {
-        throw createOrderError(404, "Associated pharmacy order not found.");
-      }
-
-      if (order.paymentStatus !== "paid") {
-        throw createOrderError(
-          400,
-          "The order must have paid status before its payment can be refunded.",
-        );
-      }
-
-      const completedAt = new Date();
-
-      refund.status = "completed";
-      refund.refundReference = refundReference.trim();
-      refund.completedAt = completedAt;
-
-      payment.status = "refunded";
-      payment.refundReference = refundReference.trim();
-      payment.refundedAt = completedAt;
-
-      order.paymentStatus = "refunded";
-
-      await refund.save({ session });
-      await payment.save({ session });
-      await order.save({ session });
-
-      updatedRefund = refund;
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: "Refund completed successfully.",
-      refund: updatedRefund,
-    });
-  } catch (error) {
-    console.error("Complete pharmacy refund error:", error);
-
-    return res.status(error.status || 500).json({
-      success: false,
-      message: error.message || "Unable to complete pharmacy refund.",
-    });
-  } finally {
-    await session.endSession();
-  }
-};
-
 export const handleMpesaReversalResult = async (req, res) => {
   const session = await mongoose.startSession();
 
   try {
     const result = req.body?.Result;
 
-    if (!result) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid M-Pesa reversal callback.",
-      });
+    if (!result || typeof result !== "object" || Array.isArray(result)) {
+      throw createOrderError(400, "Invalid M-Pesa reversal callback.");
     }
 
     const {
@@ -1685,56 +2059,74 @@ export const handleMpesaReversalResult = async (req, res) => {
     } = result;
 
     if (
-      !OriginatorConversationID ||
-      !ConversationID ||
-      ResultCode === undefined
+      typeof OriginatorConversationID !== "string" ||
+      !OriginatorConversationID.trim() ||
+      typeof ConversationID !== "string" ||
+      !ConversationID.trim() ||
+      ResultCode === undefined ||
+      ResultCode === null ||
+      !/^-?\d+$/.test(String(ResultCode))
     ) {
-      return res.status(400).json({
-        success: false,
-        message: "Incomplete M-Pesa reversal callback.",
-      });
+      throw createOrderError(
+        400,
+        "Incomplete or invalid M-Pesa reversal callback.",
+      );
     }
+
+    const resultCode = Number(ResultCode);
+
+    if (!Number.isSafeInteger(resultCode)) {
+      throw createOrderError(400, "Invalid M-Pesa reversal result code.");
+    }
+
+    let callbackOutcome = "processed";
 
     await session.withTransaction(async () => {
       const refund = await PharmacyRefund.findOne({
-        reversalOriginatorConversationId: OriginatorConversationID,
-        reversalConversationId: ConversationID,
+        reversalOriginatorConversationId: OriginatorConversationID.trim(),
+        reversalConversationId: ConversationID.trim(),
       }).session(session);
 
       if (!refund) {
         throw createOrderError(404, "Matching reversal request was not found.");
       }
 
-      // Idempotency: safely acknowledge duplicate callbacks.
-      if (refund.status === "completed") {
+      if (["completed", "failed"].includes(refund.status)) {
+        callbackOutcome = "already_terminal";
         return;
       }
 
       if (refund.status !== "processing") {
         throw createOrderError(
-          400,
+          409,
           "Refund is not awaiting a reversal result.",
         );
       }
 
       refund.reversalCallbackPayload = req.body;
-      refund.reversalResultCode = Number(ResultCode);
-      refund.reversalResultDescription = ResultDesc || "";
+      refund.reversalResultCode = resultCode;
+      refund.reversalResultDescription =
+        typeof ResultDesc === "string" ? ResultDesc : "";
 
-      if (Number(ResultCode) !== 0) {
+      if (resultCode !== 0) {
         refund.status = "failed";
         refund.failedAt = new Date();
-        refund.failureReason = ResultDesc || "M-Pesa reversal failed.";
+        refund.failureReason =
+          refund.reversalResultDescription || "M-Pesa reversal failed.";
 
         await refund.save({ session });
+        callbackOutcome = "failed";
         return;
       }
 
       if (typeof TransactionID !== "string" || !TransactionID.trim()) {
-        throw createOrderError(
-          400,
-          "Successful reversal callback is missing its transaction reference.",
-        );
+        refund.reversalResultDescription =
+          "Safaricom reported success but omitted the reversal transaction reference. Manual verification is required.";
+
+        await refund.save({ session });
+
+        callbackOutcome = "manual_review";
+        return;
       }
 
       const payment = await PharmacyPayment.findById(refund.payment).session(
@@ -1743,15 +2135,35 @@ export const handleMpesaReversalResult = async (req, res) => {
 
       if (!payment || payment.status !== "successful") {
         throw createOrderError(
-          400,
+          409,
           "Original payment is not eligible for refund completion.",
         );
       }
 
-      if (Number(refund.amount) !== Number(payment.amount)) {
+      const refundAmount = Number(refund.amount);
+      const paymentAmount = Number(payment.amount);
+
+      if (
+        !Number.isSafeInteger(refundAmount) ||
+        refundAmount <= 0 ||
+        !Number.isSafeInteger(paymentAmount) ||
+        paymentAmount <= 0 ||
+        refundAmount !== paymentAmount
+      ) {
         throw createOrderError(
-          400,
-          "Refund amount does not match the original payment.",
+          409,
+          "Refund amount does not match the original whole-number payment.",
+        );
+      }
+
+      if (
+        refund.currency !== "KES" ||
+        payment.currency !== "KES" ||
+        refund.currency !== payment.currency
+      ) {
+        throw createOrderError(
+          409,
+          "Refund and payment currencies do not match.",
         );
       }
 
@@ -1759,20 +2171,37 @@ export const handleMpesaReversalResult = async (req, res) => {
 
       if (!order || order.paymentStatus !== "paid") {
         throw createOrderError(
-          400,
+          409,
           "Original order payment is not eligible for refund completion.",
         );
       }
 
+      if (
+        String(refund.patient) !== String(payment.patient) ||
+        String(refund.pharmacy) !== String(payment.pharmacy) ||
+        String(refund.order) !== String(payment.order) ||
+        String(order.patient) !== String(payment.patient) ||
+        String(order.pharmacy) !== String(payment.pharmacy) ||
+        order.paymentMethod !== "mpesa" ||
+        order.currency !== "KES" ||
+        Number(order.totalAmount) !== paymentAmount
+      ) {
+        throw createOrderError(
+          409,
+          "Refund, payment and order details do not match.",
+        );
+      }
+
       const completedAt = new Date();
+      const transactionId = TransactionID.trim();
 
       refund.status = "completed";
-      refund.refundReference = TransactionID.trim();
+      refund.refundReference = transactionId;
+      refund.reversalTransactionId = transactionId;
       refund.completedAt = completedAt;
 
       payment.status = "refunded";
-      payment.refundReference = TransactionID.trim();
-      refund.reversalTransactionId = TransactionID.trim();
+      payment.refundReference = transactionId;
       payment.refundedAt = completedAt;
 
       order.paymentStatus = "refunded";
@@ -1782,9 +2211,23 @@ export const handleMpesaReversalResult = async (req, res) => {
       await order.save({ session });
     });
 
+    if (callbackOutcome === "manual_review") {
+      return res.status(200).json({
+        success: true,
+        manualReviewRequired: true,
+        message:
+          "Successful reversal callback recorded, but its transaction reference is missing. Manual verification is required.",
+      });
+    }
+
     return res.status(200).json({
       success: true,
-      message: "M-Pesa reversal callback processed.",
+      message:
+        callbackOutcome === "already_terminal"
+          ? "Reversal callback already processed."
+          : callbackOutcome === "failed"
+            ? "M-Pesa reversal failure recorded."
+            : "M-Pesa reversal callback processed.",
     });
   } catch (error) {
     console.error("M-Pesa reversal result callback error:", error);
@@ -1802,57 +2245,63 @@ export const handleMpesaReversalTimeout = async (req, res) => {
   try {
     const timeout = req.body?.Result;
 
-    if (!timeout) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid M-Pesa reversal timeout callback.",
-      });
+    if (!timeout || typeof timeout !== "object" || Array.isArray(timeout)) {
+      throw createOrderError(400, "Invalid M-Pesa reversal timeout callback.");
     }
 
     const { OriginatorConversationID, ConversationID } = timeout;
 
-    if (!OriginatorConversationID || !ConversationID) {
-      return res.status(400).json({
-        success: false,
-        message: "Incomplete M-Pesa reversal timeout callback.",
-      });
+    if (
+      typeof OriginatorConversationID !== "string" ||
+      !OriginatorConversationID.trim() ||
+      typeof ConversationID !== "string" ||
+      !ConversationID.trim()
+    ) {
+      throw createOrderError(
+        400,
+        "Incomplete or invalid M-Pesa reversal timeout callback.",
+      );
     }
 
-    const refund = await PharmacyRefund.findOne({
-      reversalOriginatorConversationId: OriginatorConversationID,
-      reversalConversationId: ConversationID,
-    });
+    const refund = await PharmacyRefund.findOneAndUpdate(
+      {
+        reversalOriginatorConversationId: OriginatorConversationID.trim(),
+        reversalConversationId: ConversationID.trim(),
+        status: "processing",
+      },
+      {
+        $set: {
+          reversalTimeoutPayload: req.body,
+        },
+      },
+      { new: true },
+    );
 
-    if (!refund) {
+    if (refund) {
       return res.status(200).json({
         success: true,
-        message: "No matching reversal request found.",
+        message:
+          "M-Pesa reversal timeout recorded. Refund remains processing pending verification.",
       });
     }
 
-    // A completed or failed reversal must not be overwritten.
-    if (["completed", "failed"].includes(refund.status)) {
-      return res.status(200).json({
-        success: true,
-        message: "Reversal is already in a terminal state.",
-      });
-    }
-
-    if (refund.status === "processing") {
-      refund.reversalTimeoutPayload = req.body;
-      await refund.save();
-    }
+    const existingRefund = await PharmacyRefund.findOne({
+      reversalOriginatorConversationId: OriginatorConversationID.trim(),
+      reversalConversationId: ConversationID.trim(),
+    }).select("status");
 
     return res.status(200).json({
       success: true,
-      message: "M-Pesa reversal timeout callback recorded.",
+      message: existingRefund
+        ? "Refund is no longer awaiting a reversal result."
+        : "No matching reversal request found.",
     });
   } catch (error) {
     console.error("M-Pesa reversal timeout callback error:", error);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Unable to process reversal timeout callback.",
+      message: error.message || "Unable to process reversal timeout callback.",
     });
   }
 };
