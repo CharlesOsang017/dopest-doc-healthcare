@@ -12,13 +12,6 @@ const createPaymentError = (status, message) => {
   return error;
 };
 
-/**
- * Initiates an M-Pesa STK Push for an accepted pharmacy order.
- *
- * processCallback is optional. HTTP callers can pass the existing callback
- * processor for immediate early-callback recovery. Other callers rely on
- * the background callback recovery worker.
- */
 export const initiatePharmacyPaymentForPatient = async ({
   patientId,
   orderId,
@@ -32,12 +25,21 @@ export const initiatePharmacyPaymentForPatient = async ({
     throw createPaymentError(400, "A valid patient ID is required.");
   }
 
+  // Convert MongoDB ObjectIds to strings before Zod validation.
   const validation = initiatePaymentSchema.safeParse({
-    orderId,
-    phoneNumber,
+    orderId: orderId?.toString?.() ?? orderId,
+    phoneNumber: String(phoneNumber ?? "").trim(),
   });
 
   if (!validation.success) {
+    console.error("Pharmacy payment validation failed:", {
+      orderIdValid: validation.data?.orderId !== undefined,
+      issues: validation.error.issues.map((issue) => ({
+        path: issue.path,
+        message: issue.message,
+      })),
+    });
+
     throw createPaymentError(400, "Invalid pharmacy payment information.");
   }
 
@@ -136,8 +138,6 @@ export const initiatePharmacyPaymentForPatient = async ({
       await order.save({ session });
     });
 
-    // Safaricom may accept the request even if its response is lost.
-    // From this point onward, do not automatically mark the payment failed.
     stkRequestAttempted = true;
 
     const stkResponse = await initiateMpesaStkPush({
@@ -170,7 +170,7 @@ export const initiatePharmacyPaymentForPatient = async ({
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         runValidators: true,
       },
     );
@@ -181,7 +181,6 @@ export const initiatePharmacyPaymentForPatient = async ({
       );
     }
 
-    // Recover a callback that arrived before Safaricom references were saved.
     const pendingCallback = await PharmacyMpesaCallback.findOne({
       checkoutRequestId: updatedPayment.checkoutRequestId,
       status: "pending",
@@ -199,7 +198,6 @@ export const initiatePharmacyPaymentForPatient = async ({
           result: callbackProcessingResult.result,
         });
       } catch (callbackError) {
-        // Payment initiation remains successful. Background recovery can retry.
         console.error(
           "Early M-Pesa callback recovery failed:",
           callbackError.message,
@@ -232,7 +230,6 @@ export const initiatePharmacyPaymentForPatient = async ({
       throw duplicateError;
     }
 
-    // Only mark failed when the Safaricom request was never attempted.
     if (payment && !stkRequestAttempted && !payment.checkoutRequestId) {
       await PharmacyPayment.findOneAndUpdate(
         {
