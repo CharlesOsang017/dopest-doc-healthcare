@@ -10,6 +10,7 @@ import Prescription from "../models/prescription.model.js";
 import { createPharmacyOrderForPatient } from "../services/pharmacyOrder.service.js";
 import { notifyUser } from "../services/notificationDispatcher.service.js";
 import User from "../models/user.model.js";
+import { initiatePharmacyPaymentForPatient } from "../services/pharmacyPayment.service.js";
 
 const createOrderError = (status, message) => {
   const error = new Error(message);
@@ -348,14 +349,114 @@ export const acceptPharmacyOrder = async (req, res) => {
       },
     ]);
 
-    // Notify the patient that the pharmacy accepted the order.
+    let paymentInitiation = {
+      attempted: false,
+      success: false,
+      message: "No automatic payment initiation was required.",
+      payment: null,
+      requiresReconciliation: false,
+    };
+
+    // Automatically initiate M-Pesa only for WhatsApp-created orders.
+    if (
+      updatedOrder.source === "whatsapp" &&
+      updatedOrder.paymentMethod === "mpesa"
+    ) {
+      paymentInitiation.attempted = true;
+
+      try {
+        const patient = await User.findOne({
+          _id: updatedOrder.patient?._id,
+          role: "patient",
+          isActive: true,
+          "whatsappAccount.isVerified": true,
+          "whatsappAccount.userId": { $type: "string" },
+        }).select("_id phone whatsappAccount");
+
+        if (!patient) {
+          throw new Error(
+            "The patient does not have an active, verified WhatsApp account link. Update the patient account before initiating payment.",
+          );
+        }
+
+        const phoneDigits = String(patient.phone || "").replace(/\D/g, "");
+
+        let mpesaPhoneNumber = "";
+
+        if (/^0[17]\d{8}$/.test(phoneDigits)) {
+          mpesaPhoneNumber = `254${phoneDigits.slice(1)}`;
+        } else if (/^254[17]\d{8}$/.test(phoneDigits)) {
+          mpesaPhoneNumber = phoneDigits;
+        }
+
+        if (!mpesaPhoneNumber) {
+          throw new Error(
+            "The patient's registered phone number is not a valid Kenyan M-Pesa number.",
+          );
+        }
+
+        const result = await initiatePharmacyPaymentForPatient({
+          patientId: patient._id,
+          orderId: updatedOrder._id,
+          phoneNumber: mpesaPhoneNumber,
+        });
+
+        paymentInitiation.success = true;
+        paymentInitiation.message = "M-Pesa STK Push initiated successfully.";
+
+        paymentInitiation.payment = {
+          id: result.payment._id,
+          status: result.payment.status,
+          phoneNumber: result.payment.phoneNumber,
+          amount: result.payment.amount,
+          currency: result.payment.currency,
+          checkoutRequestId: result.payment.checkoutRequestId,
+        };
+      } catch (paymentError) {
+        console.error("WhatsApp order M-Pesa initiation failed:", {
+          orderId: updatedOrder._id,
+          message: paymentError.message,
+          paymentId: paymentError.paymentId || null,
+          requiresReconciliation: Boolean(paymentError.requiresReconciliation),
+        });
+
+        paymentInitiation.success = false;
+        paymentInitiation.message = paymentError.requiresReconciliation
+          ? "The M-Pesa request may have been accepted. Do not initiate another payment until this transaction is reconciled."
+          : paymentError.message;
+
+        paymentInitiation.payment = paymentError.paymentId || null;
+        paymentInitiation.requiresReconciliation = Boolean(
+          paymentError.requiresReconciliation,
+        );
+      }
+    }
+
+    // Notify the patient after acceptance and payment initiation have been
+    // attempted. A payment failure does not undo pharmacy acceptance.
     if (updatedOrder.patient?._id) {
+      let notificationMessage = `Your pharmacy order ${updatedOrder.orderNumber} has been accepted by ${updatedOrder.pharmacy?.pharmacyName || "the pharmacy"}.`;
+
+      let smsMessage = `Dopest Doc: Your pharmacy order ${updatedOrder.orderNumber} has been accepted. The pharmacy will proceed with processing your order.`;
+
+      if (paymentInitiation.attempted && paymentInitiation.success) {
+        notificationMessage +=
+          " An M-Pesa payment request has been sent to your registered phone. Please complete payment to allow processing.";
+
+        smsMessage = `Dopest Doc: Order ${updatedOrder.orderNumber} accepted. Complete the M-Pesa payment request sent to your registered phone.`;
+      } else if (paymentInitiation.attempted) {
+        notificationMessage +=
+          " We could not confirm M-Pesa payment initiation. Please contact the pharmacy or support before attempting another payment.";
+
+        smsMessage = `Dopest Doc: Order ${updatedOrder.orderNumber} accepted, but payment initiation needs attention. Please contact the pharmacy or support before retrying.`;
+      }
+
       void notifyUser({
         userId: updatedOrder.patient._id,
         event: "pharmacy-order-accepted",
         subject: "Pharmacy Order Accepted - Dopest Doc Healthcare",
-        message: `Your pharmacy order ${updatedOrder.orderNumber} has been accepted by ${updatedOrder.pharmacy?.pharmacyName || "the pharmacy"}.`,
-        smsMessage: `Dopest Doc: Your pharmacy order ${updatedOrder.orderNumber} has been accepted. The pharmacy will proceed with processing your order.`,
+        message: notificationMessage,
+        smsMessage,
       });
     }
 
@@ -363,6 +464,7 @@ export const acceptPharmacyOrder = async (req, res) => {
       success: true,
       message: "Pharmacy order accepted successfully.",
       order: updatedOrder,
+      paymentInitiation,
     });
   } catch (error) {
     console.error("Accept pharmacy order error:", error);

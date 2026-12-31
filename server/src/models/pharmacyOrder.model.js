@@ -117,6 +117,15 @@ const pharmacyOrderSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Identifies the channel through which the order was created.
+    source: {
+      type: String,
+      enum: ["api", "whatsapp"],
+      default: "api",
+      required: true,
+      index: true,
+    },
+
     // Optional key used to prevent duplicate WhatsApp orders.
     idempotencyKey: {
       type: String,

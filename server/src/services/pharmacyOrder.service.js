@@ -118,9 +118,14 @@ export const createPharmacyOrderForPatient = async ({
   patientId,
   orderData,
   idempotencyKey = null,
+  source = "api",
 }) => {
   if (!patientId) {
     throw createOrderError(400, "Patient identification is required.");
+  }
+
+  if (!["api", "whatsapp"].includes(source)) {
+    throw createOrderError(400, "Invalid pharmacy order source.");
   }
 
   if (
@@ -433,6 +438,7 @@ export const createPharmacyOrderForPatient = async ({
         [
           {
             orderNumber,
+            source,
             patient: patientId,
             pharmacy: pharmacyId,
             items: orderItems,

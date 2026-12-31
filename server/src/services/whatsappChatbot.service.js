@@ -336,7 +336,11 @@ Reply MENU to return to the main menu.`,
 
   return sendReply(
     senderId,
-    `Your active prescriptions:\n\n${prescriptionList}\n\nReply with the number of the prescription you want to use.`,
+    `Your active prescriptions:
+
+${prescriptionList}
+
+Reply with the number of the prescription you want to use.`,
   );
 };
 
@@ -396,7 +400,13 @@ export const handlePrescriptionSelection = async (senderId, session, input) => {
 
   return sendReply(
     senderId,
-    `Prescription selected successfully.\n\nWhich medicine would you like to order?\n\n${medicineList}\n\nReply with the medicine number.`,
+    `Prescription selected successfully.
+
+Which medicine would you like to order?
+
+${medicineList}
+
+Reply with the medicine number.`,
   );
 };
 
@@ -483,13 +493,20 @@ Reply with another medicine number to check another prescription item, or MENU t
 
       return `${index + 1}. ${listing.medicineName} ${
         listing.strength || ""
-      } (${listing.dosageForm || "Medicine"})\n   Pharmacy: ${pharmacyName}\n   Price: KES ${listing.price}\n   Available stock: ${listing.stockQuantity}`;
+      } (${listing.dosageForm || "Medicine"})
+   Pharmacy: ${pharmacyName}
+   Price: KES ${listing.price}
+   Available stock: ${listing.stockQuantity}`;
     })
     .join("\n\n");
 
   return sendReply(
     senderId,
-    `Available pharmacy listings:\n\n${options}\n\nReply with the listing number you want to order.`,
+    `Available pharmacy listings:
+
+${options}
+
+Reply with the listing number you want to order.`,
   );
 };
 
@@ -1007,6 +1024,7 @@ export const handleOrderConfirmation = async (
     const order = await createPharmacyOrderForPatient({
       patientId: patient._id,
       idempotencyKey,
+      source: "whatsapp",
       orderData: {
         items: [
           {
@@ -1058,7 +1076,9 @@ You can type MENU to access other services.`,
 
       return sendReply(
         senderId,
-        `We couldn't place your order: ${error.message}\n\nPlease type 1 to start a new order.`,
+        `We couldn't place your order: ${error.message}
+
+Please type 1 to start a new order.`,
       );
     }
 
