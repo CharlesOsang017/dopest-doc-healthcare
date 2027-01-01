@@ -19,7 +19,8 @@ import { protect } from "../middleware/auth.middleware.js";
 const router = express.Router();
 
 // M-Pesa callback
-router.post("/mpesa/callback", handleMpesaCallback);
+// M-Pesa callback
+router.post("/callback", handleMpesaCallback);
 
 // Patient payment actions
 router.post("/initiate", protect, initiatePharmacyPayment);

@@ -489,6 +489,16 @@ export const initiatePharmacyPayment = async (req, res) => {
 
 export const handleMpesaCallback = async (req, res) => {
   try {
+    // Log incoming callback request without exposing payment details.
+    console.log("Incoming M-Pesa STK callback:", {
+      timestamp: new Date().toISOString(),
+      method: req.method,
+      path: req.originalUrl,
+      contentType: req.headers["content-type"],
+      bodyReceived: Boolean(req.body),
+      bodyKeys: Object.keys(req.body || {}),
+    });
+
     const callback = req.body?.Body?.stkCallback;
 
     if (
@@ -502,6 +512,8 @@ export const handleMpesaCallback = async (req, res) => {
       !/^-?\d+$/.test(String(callback.ResultCode)) ||
       !Number.isSafeInteger(Number(callback.ResultCode))
     ) {
+      console.warn("Invalid M-Pesa callback payload received.");
+
       return res.status(400).json({
         success: false,
         message: "Invalid M-Pesa callback payload.",
@@ -522,14 +534,15 @@ export const handleMpesaCallback = async (req, res) => {
           !item.Name.trim(),
       )
     ) {
+      console.warn("Invalid M-Pesa callback metadata received.");
+
       return res.status(400).json({
         success: false,
         message: "Invalid M-Pesa callback metadata.",
       });
     }
 
-    // Store only metadata fields used by our payment verification.
-    // Unknown but structurally valid Safaricom fields are ignored.
+    // Store only metadata fields used by payment verification.
     const allowedMetadataNames = [
       "Amount",
       "MpesaReceiptNumber",
@@ -598,6 +611,11 @@ export const handleMpesaCallback = async (req, res) => {
       throw new Error("Unable to persist M-Pesa callback.");
     }
 
+    console.log("M-Pesa callback persisted:", {
+      callbackId: String(inbox._id),
+      status: inbox.status,
+    });
+
     // Never overwrite the original callback payload on duplicates.
     if (inbox.merchantRequestId !== safeCallback.MerchantRequestID) {
       console.error("M-Pesa callback reference mismatch:", {
@@ -615,6 +633,11 @@ export const handleMpesaCallback = async (req, res) => {
     }
 
     const processingResult = await processPharmacyMpesaCallback(inbox._id);
+
+    console.log("M-Pesa callback processing result:", {
+      callbackId: String(inbox._id),
+      result: processingResult.result,
+    });
 
     if (processingResult.result === "awaiting_payment") {
       return res.status(200).json({
