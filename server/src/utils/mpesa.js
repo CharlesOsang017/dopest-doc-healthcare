@@ -2,7 +2,7 @@ let cachedAccessToken = null;
 let tokenExpiresAt = 0;
 
 const getMpesaBaseUrl = () => {
-  const environment = process.env.MPESA_ENVIRONMENT;
+  const environment = process.env.MPESA_ENVIRONMENT?.trim();
 
   if (environment === "sandbox") {
     return "https://sandbox.safaricom.co.ke";
@@ -43,8 +43,24 @@ const getNairobiTimestamp = () => {
   );
 };
 
+const readJsonResponse = async (response) => {
+  const rawBody = await response.text();
+
+  if (!rawBody) {
+    return {};
+  }
+
+  try {
+    return JSON.parse(rawBody);
+  } catch {
+    return {
+      rawResponse: rawBody.slice(0, 1000),
+    };
+  }
+};
+
 export const getMpesaAccessToken = async () => {
-  // Temporarily fetch a fresh token for every STK Push request.
+  // Keep the existing fresh-token behaviour.
   cachedAccessToken = null;
   tokenExpiresAt = 0;
 
@@ -71,18 +87,18 @@ export const getMpesaAccessToken = async () => {
     },
   );
 
-  const data = await response.json();
+  const data = await readJsonResponse(response);
 
   if (!response.ok || !data.access_token) {
     console.error("M-Pesa OAuth error:", {
-      status: response.status,
-      error: data.error,
-      errorDescription: data.error_description,
-      message: data.errorMessage,
+      httpStatus: response.status,
+      error: data.error || null,
+      errorDescription: data.error_description || null,
+      errorMessage: data.errorMessage || null,
     });
 
     throw new Error(
-      "M-Pesa authentication failed. Check your Daraja sandbox credentials.",
+      "M-Pesa authentication failed. Check your Daraja credentials and environment.",
     );
   }
 
@@ -100,9 +116,9 @@ export const initiateMpesaStkPush = async ({
   amount,
   orderNumber,
 }) => {
-  const shortcode = process.env.MPESA_SHORTCODE;
-  const passkey = process.env.MPESA_PASSKEY;
-  const callbackUrl = process.env.MPESA_CALLBACK_URL;
+  const shortcode = process.env.MPESA_SHORTCODE?.trim();
+  const passkey = process.env.MPESA_PASSKEY?.trim();
+  const callbackUrl = process.env.MPESA_CALLBACK_URL?.trim();
 
   if (!shortcode || !passkey || !callbackUrl) {
     throw new Error("M-Pesa STK Push configuration is incomplete.");
@@ -112,7 +128,7 @@ export const initiateMpesaStkPush = async ({
     throw new Error("A valid Kenyan M-Pesa phone number is required.");
   }
 
-  if (!Number.isInteger(amount) || amount < 1) {
+  if (!Number.isSafeInteger(amount) || amount < 1) {
     throw new Error("M-Pesa payment amount must be a positive integer.");
   }
 
@@ -166,24 +182,25 @@ export const initiateMpesaStkPush = async ({
     },
   );
 
-  const data = await response.json();
-  console.log("Daraja STK Push raw response:", {
+  const data = await readJsonResponse(response);
+
+  console.log("Daraja STK Push response:", {
     httpStatus: response.status,
-    responseCode: data.ResponseCode,
-    responseDescription: data.ResponseDescription,
-    customerMessage: data.CustomerMessage,
-    merchantRequestId: data.MerchantRequestID,
-    checkoutRequestId: data.CheckoutRequestID,
+    responseCode: data.ResponseCode || null,
+    responseDescription: data.ResponseDescription || null,
+    customerMessage: data.CustomerMessage || null,
+    merchantRequestId: data.MerchantRequestID || null,
+    checkoutRequestId: data.CheckoutRequestID || null,
   });
 
   if (!response.ok || data.ResponseCode !== "0") {
-    console.error("Daraja STK Push response:", {
+    console.error("Daraja STK Push error:", {
       httpStatus: response.status,
-      errorCode: data.errorCode,
-      errorMessage: data.errorMessage,
-      responseCode: data.ResponseCode,
-      responseDescription: data.ResponseDescription,
-      requestId: data.requestId,
+      errorCode: data.errorCode || null,
+      errorMessage: data.errorMessage || null,
+      responseCode: data.ResponseCode || null,
+      responseDescription: data.ResponseDescription || null,
+      requestId: data.requestId || data.RequestId || null,
     });
 
     throw new Error(
@@ -215,27 +232,7 @@ export const queryMpesaStkPush = async (checkoutRequestId) => {
   }
 
   const accessToken = await getMpesaAccessToken();
-
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Africa/Nairobi",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date());
-
-  const values = Object.fromEntries(
-    parts
-      .filter((part) => part.type !== "literal")
-      .map((part) => [part.type, part.value]),
-  );
-
-  const timestamp =
-    `${values.year}${values.month}${values.day}` +
-    `${values.hour}${values.minute}${values.second}`;
+  const timestamp = getNairobiTimestamp();
 
   const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString(
     "base64",
@@ -255,19 +252,25 @@ export const queryMpesaStkPush = async (checkoutRequestId) => {
         Timestamp: timestamp,
         CheckoutRequestID: checkoutRequestId,
       }),
+      signal: AbortSignal.timeout(20000),
     },
   );
 
-  const data = await response.json();
+  const data = await readJsonResponse(response);
 
   if (!response.ok) {
-    console.error("Daraja STK Query response:", {
+    console.error("Daraja STK Query error:", {
       httpStatus: response.status,
-      errorCode: data.errorCode,
-      errorMessage: data.errorMessage,
+      errorCode: data.errorCode || null,
+      errorMessage: data.errorMessage || null,
+      requestId: data.requestId || data.RequestId || null,
     });
 
-    throw new Error(data.errorMessage || "Unable to query M-Pesa transaction.");
+    throw new Error(
+      data.errorMessage ||
+        data.ResponseDescription ||
+        "Unable to query M-Pesa transaction.",
+    );
   }
 
   return data;
@@ -279,11 +282,11 @@ export const initiateMpesaReversal = async ({
   remarks = "Pharmacy order refund",
   occasion = "Pharmacy refund",
 }) => {
-  const initiator = process.env.MPESA_INITIATOR_NAME;
-  const securityCredential = process.env.MPESA_SECURITY_CREDENTIAL;
-  const shortcode = process.env.MPESA_SHORTCODE;
-  const resultUrl = process.env.MPESA_REVERSAL_RESULT_URL;
-  const queueTimeOutUrl = process.env.MPESA_REVERSAL_TIMEOUT_URL;
+  const initiator = process.env.MPESA_INITIATOR_NAME?.trim();
+  const securityCredential = process.env.MPESA_SECURITY_CREDENTIAL?.trim();
+  const shortcode = process.env.MPESA_SHORTCODE?.trim();
+  const resultUrl = process.env.MPESA_REVERSAL_RESULT_URL?.trim();
+  const queueTimeOutUrl = process.env.MPESA_REVERSAL_TIMEOUT_URL?.trim();
 
   if (
     !initiator ||
@@ -347,17 +350,36 @@ export const initiateMpesaReversal = async ({
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20000),
   });
 
-  const responseData = await response.json();
+  const responseData = await readJsonResponse(response);
 
   if (!response.ok) {
+    console.error("Daraja reversal API error:", {
+      httpStatus: response.status,
+      errorCode: responseData.errorCode || null,
+      error: responseData.error || null,
+      errorMessage: responseData.errorMessage || null,
+      responseCode: responseData.ResponseCode || null,
+      responseDescription: responseData.ResponseDescription || null,
+      requestId: responseData.requestId || responseData.RequestId || null,
+    });
+
     throw new Error(
       responseData.errorMessage ||
         responseData.ResponseDescription ||
         "M-Pesa reversal request failed.",
     );
   }
+
+  console.log("Daraja reversal acknowledgement:", {
+    httpStatus: response.status,
+    originatorConversationId: responseData.OriginatorConversationID || null,
+    conversationId: responseData.ConversationID || null,
+    responseCode: responseData.ResponseCode || null,
+    responseDescription: responseData.ResponseDescription || null,
+  });
 
   return responseData;
 };
